@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-mock/
+.orca/
+.env
+.env.*
+.envrc
+*.local
+*.db
+*.db-wal
+*.db-shm
+.DS_Store

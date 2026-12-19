@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "seat-observer",
+  "name": "席位协同观察台",
+  "version": "0.1.0",
+  "description": "仅观察本地业务数据，事件写入插件私有目录；不新增 Hook。",
+  "engines": { "orca": ">=1.4.314" },
+  "pluginApi": 1,
+  "main": "dist/worker.mjs",
+  "capabilities": [ { "kind": "agent:read" }, { "kind": "workspace:read" } ],
+  "contributes": {
+    "panels": [ { "id": "summary", "title": "席位态势", "icon": "activity", "entry": "dist/panel/index.html", "ui": "html" } ],
+    "customEditors": [ { "id": "cockpit", "title": "席位指挥台", "extensions": [".seatview"], "entry": "dist/editor/index.html", "priority": "default", "frame": "isolated" } ],
+    "commands": [ { "id": "refresh", "title": "刷新席位观察数据" } ],
+    "events": [ { "on": "agent.status.changed" } ],
+    "statusBarItems": [ { "id": "collector", "text": "席位采集", "icon": "activity", "tooltip": "席位采集状态", "command": "refresh" } ]
+  }
+}
