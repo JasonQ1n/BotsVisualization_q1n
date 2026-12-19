@@ -1,0 +1,4 @@
+# Default code owner for all changes on main.
+# Note: Only users with explicit write access to this repository are honored
+# by GitHub CODEOWNERS in a fork-based workflow.
+* @JasonQWJ
