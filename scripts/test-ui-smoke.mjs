@@ -656,9 +656,11 @@ try {
     assert.ok(colBounds[0].right<colBounds[1].left,`col1 overlaps col2 at ${vp.width}x${vp.height}: ${JSON.stringify(colBounds)}`);
     assert.ok(colBounds[1].right<colBounds[2].left,`col2 overlaps col3 at ${vp.width}x${vp.height}: ${JSON.stringify(colBounds)}`);
 
-    // Visible SVG connectors (>0) including session->session link resolved via resolveSeat
+    // Visible SVG connectors (>=2) including session->session link resolved via resolveSeat
     const connCount=await vpPage.locator('[data-testid="panorama-connectors"] path.hit').count();
-    assert.ok(connCount>0,`expected >0 SVG connectors at ${vp.width}x${vp.height}, got ${connCount}`);
+    assert.ok(connCount>=2,`expected >=2 SVG connectors at ${vp.width}x${vp.height}, got ${connCount}`);
+    const s2sConnectorCount=await vpPage.locator('[data-testid="panorama-connectors"] path.hit[aria-label*="Worker B → 只读盲审 QA"]').count();
+    assert.equal(s2sConnectorCount,1,`expected 1 session->session Worker B → 只读盲审 QA connector at ${vp.width}x${vp.height}, got ${s2sConnectorCount}`);
 
     // Above-fold timeline check at 1280x800 with active 需要你 + 2 long-title 最近交接
     if(vp.width===1280&&vp.height===800){
@@ -681,7 +683,7 @@ try {
       assert.match(waCardText,/等待中/);
       assert.doesNotMatch(waCardText,/已完成/);
       const needsMetric=await vpPage.getByTestId('metric-needs-you').innerText();
-      assert.match(needsMetric,/1\s*项/,`expected 1 needs_you item (external waiting must not inflate), got: ${needsMetric}`);
+      assert.match(needsMetric,/^[^\d]*1\s*项/,`expected 1 needs_you item (external waiting must not inflate), got: ${needsMetric}`);
 
       await vpPage.getByTestId('role-open-worker-a').click();
       await vpPage.waitForSelector('[data-testid="detail-drawer"][open]');
@@ -730,11 +732,15 @@ try {
         assert.notEqual(clockCheck.actualHeader,clockCheck.headerUtc,'header clock must not render raw UTC slice in non-UTC TZ');
       }
 
-      // Calm polish: untitled seat shows 暂无进行中任务 (0 待命名任务); 0 bogus pagination_unloaded bands
+      // Calm polish: untitled seat shows 暂无进行中任务 (0 待命名任务); 0 bogus pagination_unloaded bands; zero noise
       const scoutText=await vpPage.getByTestId('role-card-scout').innerText();
       assert.match(scoutText,/暂无进行中任务/);
-      assert.ok(!(await vpPage.locator('.app').innerText()).includes('待命名任务'),'must render 0 待命名任务');
-      assert.equal(await vpPage.locator('[data-testid^="gap-band-pagination"]').count(),0,'sparse pre-tail seq jumps must emit 0 bogus pagination_unloaded bands');
+      const liveAppText=await vpPage.locator('.app').innerText();
+      assert.ok(!liveAppText.includes('待命名任务'),'must render 0 待命名任务');
+      assertZeroNoise(liveAppText,'liveClosed editor at 1280x800');
+      assert.equal(await vpPage.locator('[data-testid^="gap-band-seq-hole:"]').count(),0,'sparse pre-tail seq jumps must emit 0 bogus seq-hole gap bands');
+      assert.equal(await vpPage.locator('[data-testid^="gap-band-"]').count(),1,'expected only gap-band-lb-gap-closed gap band');
+      assert.equal(await vpPage.locator('[data-testid="gap-band-lb-gap-closed"]').count(),1,'expected gap-band-lb-gap-closed to be rendered');
     }
 
     await vpPage.close();

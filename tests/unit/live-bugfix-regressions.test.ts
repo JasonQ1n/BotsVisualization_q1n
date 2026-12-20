@@ -195,12 +195,23 @@ test('external waiting item overrides stale done without inflating seat.needs_yo
     event_id: 'ev-ext-wait',
     source: 'bot_items',
     source_instance: 'src-items',
-    type: 'item_event',
+    type: 'item_status',
     observed_at: iso(5),
     entity_json: { project_id: 'proj-alpha', bot_id: 'bot-wa', item_id: 'item-wait' },
-    payload_redacted: { table: 'items', item_status: 'waiting', status: 'waiting' },
+    payload_redacted: { table: 'items', item_status: 'waiting', status: 'waiting', state: 'idle' },
     task_title: '等待外部接口回归结果',
     summary: '等待上游 CI 回调确认',
+  });
+  const oldItemClosesLater = makeEvent({
+    event_id: 'ev-done-old-later',
+    source: 'bot_items',
+    source_instance: 'src-items',
+    type: 'item_event',
+    observed_at: iso(7),
+    entity_json: { project_id: 'proj-alpha', bot_id: 'bot-wa', item_id: 'item-old' },
+    payload_redacted: { table: 'item_events', status: 'done', item_status: 'done', state: 'done' },
+    task_title: '已完成的历史单据',
+    summary: '任务已完成',
   });
   const humanNeed = makeEvent({
     event_id: 'ev-human-need',
@@ -219,7 +230,7 @@ test('external waiting item overrides stale done without inflating seat.needs_yo
   assert.equal(waitCls.event_kind, 'decision');
   assert.equal(waitCls.event_label, '等待外部条件');
 
-  const projWaiting = project([doneOld, extWait, humanNeed], links, sources, iso(10), 1);
+  const projWaiting = project([doneOld, extWait, humanNeed, oldItemClosesLater], links, sources, iso(10), 1);
   assertStrictJsonValue(projWaiting);
 
   const waWaiting = projWaiting.seats.find(s => s.id === 'worker-a')!;
