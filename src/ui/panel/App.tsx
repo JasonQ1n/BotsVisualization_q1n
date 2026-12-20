@@ -83,14 +83,17 @@ export function App() {
     [roleModels],
   );
 
-  const openGapCount = snapshot?.open_gaps?.length ?? 0;
-  const closedGapCount = useMemo(
-    () =>
-      (snapshot?.events ?? []).filter(
-        e => e.evidence_type === 'gap' || e.type === 'gap' || e.event_kind === 'gap',
-      ).length,
+  const openGapCount = useMemo(
+    () => (snapshot?.open_gaps ?? []).filter(g => !g.to).length,
     [snapshot],
   );
+  const closedGapCount = useMemo(() => {
+    const fromEvents = (snapshot?.events ?? []).filter(
+      e => e.evidence_type === 'gap' || e.type === 'gap' || e.event_kind === 'gap',
+    ).length;
+    const closedFromGaps = (snapshot?.open_gaps ?? []).filter(g => Boolean(g.to)).length;
+    return Math.max(fromEvents, closedFromGaps);
+  }, [snapshot]);
 
   const sourceHealthSummary = useMemo(() => {
     const sources = snapshot?.sources ?? [];
@@ -107,9 +110,9 @@ export function App() {
 
   const gapHintText =
     openGapCount > 0
-      ? `进行中覆盖缺口 ${openGapCount} 处 · 期间不视为空闲`
+      ? '部分时段采集未覆盖 · 期间状态未记录'
       : closedGapCount > 0
-        ? `当前窗口含 ${closedGapCount} 处历史覆盖缺口`
+        ? '部分历史时段采集未覆盖 · 期间状态未记录'
         : null;
 
   const primaryAttention = attentionItems[0] ?? null;
@@ -242,7 +245,9 @@ export function App() {
                     <span className="panel-qa-pill">QA {r.qaRound}/2</span>
                   )}
                 </div>
-                <span className="panel-role-task">{r.taskTitle}</span>
+                <span className={`panel-role-task${r.hasExplicitTask ? '' : ' is-fallback'}`}>
+                  {r.taskTitle}
+                </span>
                 {usageLine && <span className="panel-role-usage">{usageLine}</span>}
               </div>
               <span className={`status ${r.statusTone}`}>

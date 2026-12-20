@@ -11,6 +11,7 @@ import {
   type Snapshot,
 } from '../../protocol';
 import { resolveSeat } from '../../worker/domain/links';
+import { formatLocalDateTime } from '../human-display';
 
 export type GapCategory = 'retention' | 'capacity' | 'collector' | 'other';
 
@@ -339,34 +340,24 @@ export function synthesizeUnloadedSeqGapEvents(
     };
   };
 
-  if (options?.isProjectScoped) {
-    if (options.pendingHole) {
-      const hole = options.pendingHole;
-      const uncovered = subtractCoveredSeqRanges(hole.fromSeq, hole.toSeq, covered);
-      for (const seg of uncovered) {
-        synthetic.push(makeHoleEvent(seg.fromSeq, seg.toSeq, hole.fromIso, hole.toIso));
-      }
-    }
-    return synthetic;
+  if (!options?.pendingHole) {
+    return [];
   }
-
-  const withSeq = ordered
-    .filter(
-      (e): e is EventRow & { seq: number } =>
-        typeof e.seq === 'number' && Number.isSafeInteger(e.seq) && e.seq > 0,
-    )
-    .sort((a, b) => a.seq - b.seq);
-
-  for (let i = 0; i < withSeq.length - 1; i++) {
-    const prev = withSeq[i];
-    const next = withSeq[i + 1];
-    if (prev.seq + 1 >= next.seq) continue;
-    const uncovered = subtractCoveredSeqRanges(prev.seq + 1, next.seq - 1, covered);
-    for (const seg of uncovered) {
-      synthetic.push(makeHoleEvent(seg.fromSeq, seg.toSeq, prev.observed_at, next.observed_at));
-    }
+  const hole = options.pendingHole;
+  const hasMilestoneInsideHole = ordered.some(
+    e =>
+      !isGapEvent(e) &&
+      typeof e.seq === 'number' &&
+      e.seq >= hole.fromSeq &&
+      e.seq <= hole.toSeq,
+  );
+  if (hasMilestoneInsideHole) {
+    return [];
   }
-
+  const uncovered = subtractCoveredSeqRanges(hole.fromSeq, hole.toSeq, covered);
+  for (const seg of uncovered) {
+    synthetic.push(makeHoleEvent(seg.fromSeq, seg.toSeq, hole.fromIso, hole.toIso));
+  }
   return synthetic;
 }
 
@@ -385,7 +376,9 @@ export function materializeOpenGapEvents(
     const toMs = parseFiniteTime(p.to);
     const reason = typeof p.reason === 'string' && p.reason.trim() ? p.reason.trim() : '';
     if (fromMs !== null && toMs !== null && reason) {
-      existingClosedSignatures.add(`${reason}|${fromMs}|${toMs}`);
+      const lo = Math.min(fromMs, toMs);
+      const hi = Math.max(fromMs, toMs);
+      existingClosedSignatures.add(`${reason}|${lo}|${hi}`);
     }
   }
 
@@ -399,12 +392,13 @@ export function materializeOpenGapEvents(
         : 'collector_unobserved';
     const parsedFrom = parseFiniteTime(gap.from);
     const parsedTo = parseFiniteTime(gap.to);
+    const isOpen = parsedTo === null;
     const effectiveToMs = parsedTo ?? fallbackMs ?? parsedFrom ?? Date.now();
     const effectiveFromMs = parsedFrom ?? effectiveToMs;
     const normalizedFromMs = Math.min(effectiveFromMs, effectiveToMs);
     const normalizedToMs = Math.max(effectiveFromMs, effectiveToMs);
 
-    if (parsedTo !== null && existingClosedSignatures.has(`${reason}|${normalizedFromMs}|${normalizedToMs}`)) {
+    if (!isOpen && existingClosedSignatures.has(`${reason}|${normalizedFromMs}|${normalizedToMs}`)) {
       return;
     }
 
@@ -421,7 +415,7 @@ export function materializeOpenGapEvents(
       from: effectiveFromIso,
       to: gap.to ?? null,
       effective_to: effectiveToIso,
-      open: true,
+      open: isOpen,
       reason,
     };
     if (typeof gap.first_seq === 'number' && Number.isFinite(gap.first_seq)) {
@@ -432,10 +426,10 @@ export function materializeOpenGapEvents(
     }
 
     result.push({
-      event_id: `open-gap:${idx}:${reason}:${effectiveFromIso}`,
+      event_id: `${isOpen ? 'open-gap' : 'closed-gap'}:${idx}:${reason}:${effectiveFromIso}`,
       source: 'observer',
       source_instance: sourceInstance,
-      source_key: 'open_gap',
+      source_key: isOpen ? 'open_gap' : 'closed_gap',
       type: 'gap',
       source_time: gap.from ?? null,
       observed_at: effectiveToIso,
@@ -1025,18 +1019,22 @@ export function buildEvidenceChain(params: {
   } = params;
 
   if (notOccurredYet) {
+    const atLocal = formatLocalDateTime(atIso) || atIso;
+    const futureLocal = futureObservedAt
+      ? formatLocalDateTime(futureObservedAt) || futureObservedAt
+      : null;
     return {
       sourceStage: {
         hasSource: false,
-        summary: futureObservedAt
-          ? `所选对象在当前回放时刻尚未产生记录（首次观测于 ${futureObservedAt}）`
+        summary: futureLocal
+          ? `所选对象在当前回放时刻尚未产生记录（首次观测于 ${futureLocal}）`
           : '所选对象在当前回放时刻尚未产生记录',
         instanceLabel: '实例: 尚未产生',
         eventMeta: futureLabel ? `对象: ${futureLabel}` : `选择项: ${selected ?? '未知'}`,
         evidenceTypeLabel: '当前回放时刻尚无生效事件',
         versionLabel: '版本指纹: —',
         healthLabel: '历史回放时刻来源健康不可重建',
-        timeNote: `当前回放时刻: ${atIso}`,
+        timeNote: `当前回放时刻: ${atLocal}`,
       },
       bindingStage: {
         entityTags: [],
@@ -1054,9 +1052,9 @@ export function buildEvidenceChain(params: {
         severity: 'unlinked',
         headline: '所选对象在当前回放时刻尚未产生记录',
         reasons: [
-          futureObservedAt
-            ? `首次记录产生于 ${futureObservedAt}，晚于当前回放时刻 ${atIso}。`
-            : `截至回放时刻 ${atIso} 尚未观测到该对象记录。`,
+          futureLocal
+            ? `首次记录产生于 ${futureLocal}，晚于当前回放时刻 ${atLocal}。`
+            : `截至回放时刻 ${atLocal} 尚未观测到该对象记录。`,
           '向后拖动回放时间轴或点击 LIVE 可查看其生效后的完整关联证据链。',
         ],
         conflictingSeats: [],
@@ -1113,7 +1111,7 @@ export function buildEvidenceChain(params: {
         evidenceTypeLabel: EVIDENCE_TYPE_LABELS[evidence.evidence_type] ?? evidence.evidence_type,
         versionLabel: `版本指纹: ${evidence.source_version ?? '未标记'}`,
         healthLabel,
-        timeNote: `观测于 ${evidence.observed_at}${evidence.source_time ? ` · 源时间 ${evidence.source_time}` : ' · 源时间未知'}`,
+        timeNote: `观测于 ${formatLocalDateTime(evidence.observed_at) || evidence.observed_at}${evidence.source_time ? ` · 源时间 ${formatLocalDateTime(evidence.source_time) || evidence.source_time}` : ' · 源时间未知'}`,
       }
     : {
         hasSource: false,
@@ -1219,7 +1217,7 @@ export function buildEvidenceChain(params: {
         ? `${primaryGap.badgeLabel} · 尚未恢复`
         : `${primaryGap.badgeLabel} · 数据缺失`,
       reasons: [
-        `区间: ${primaryGap.fromIso} → ${primaryGap.isOpen ? `${primaryGap.toIso}（持续中）` : primaryGap.toIso} (${formatDuration(primaryGap.durationMs)})`,
+        `区间: ${formatLocalDateTime(primaryGap.fromIso) || primaryGap.fromIso} → ${primaryGap.isOpen ? `${formatLocalDateTime(primaryGap.toIso) || primaryGap.toIso}（持续中）` : formatLocalDateTime(primaryGap.toIso) || primaryGap.toIso} (${formatDuration(primaryGap.durationMs)})`,
         ...(primaryGap.seqRange ? [`裁剪序号范围: ${primaryGap.seqRange}`] : []),
         primaryGap.detailLabel,
       ],

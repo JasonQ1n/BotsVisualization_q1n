@@ -19,7 +19,8 @@ import {
 } from './telemetry';
 
 export type AvatarTone = 'gold' | 'purple' | 'blue' | 'teal' | 'pink' | 'gray';
-export type StatusTone = 'working' | 'waiting' | 'review' | 'muted';
+export type DisplaySeatState = SeatState | 'waiting';
+export type StatusTone = 'working' | 'waiting' | 'external_wait' | 'review' | 'muted';
 
 export interface SeatMeta {
   id: SeatId;
@@ -104,10 +105,11 @@ export interface ParallelWorkItem {
 export interface RoleCardModel {
   id: SeatId;
   meta: SeatMeta;
-  state: SeatState;
+  state: DisplaySeatState;
   statusLabel: string;
   statusTone: StatusTone;
   taskTitle: string;
+  hasExplicitTask: boolean;
   summary: string | null;
   projectLabel: string | null;
   projectIds: string[];
@@ -260,11 +262,86 @@ export function cleanHumanNodeLabel(
   return cleaned;
 }
 
-export function formatClockTime(iso: string | null | undefined): string {
-  if (!iso || typeof iso !== 'string') return '';
+let localDateTimeFormatter: Intl.DateTimeFormat | null | undefined;
+
+function getLocalDateTimeParts(
+  iso: string | null | undefined,
+): {
+  year: string;
+  month: string;
+  day: string;
+  hour: string;
+  minute: string;
+  second: string;
+} | null {
+  if (!iso || typeof iso !== 'string') return null;
   const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return '';
-  return new Date(ms).toISOString().slice(11, 16);
+  if (!Number.isFinite(ms)) return null;
+  const date = new Date(ms);
+
+  if (localDateTimeFormatter === undefined) {
+    try {
+      localDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      });
+    } catch {
+      localDateTimeFormatter = null;
+    }
+  }
+
+  if (localDateTimeFormatter) {
+    try {
+      const parts = localDateTimeFormatter.formatToParts(date);
+      const map: Record<string, string> = {};
+      for (const part of parts) {
+        if (part.type !== 'literal') map[part.type] = part.value;
+      }
+      if (map.year && map.month && map.day && map.hour && map.minute && map.second) {
+        const hour = map.hour === '24' ? '00' : map.hour.padStart(2, '0');
+        return {
+          year: map.year,
+          month: map.month.padStart(2, '0'),
+          day: map.day.padStart(2, '0'),
+          hour,
+          minute: map.minute.padStart(2, '0'),
+          second: map.second.padStart(2, '0'),
+        };
+      }
+    } catch {
+      // Fallback to local Date getters below.
+    }
+  }
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return {
+    year: String(date.getFullYear()),
+    month: pad(date.getMonth() + 1),
+    day: pad(date.getDate()),
+    hour: pad(date.getHours()),
+    minute: pad(date.getMinutes()),
+    second: pad(date.getSeconds()),
+  };
+}
+
+export function formatClockTime(iso: string | null | undefined): string {
+  const p = getLocalDateTimeParts(iso);
+  return p ? `${p.hour}:${p.minute}` : '';
+}
+
+export function formatClockTimeWithSeconds(iso: string | null | undefined): string {
+  const p = getLocalDateTimeParts(iso);
+  return p ? `${p.hour}:${p.minute}:${p.second}` : '';
+}
+
+export function formatLocalDateTime(iso: string | null | undefined): string {
+  const p = getLocalDateTimeParts(iso);
+  return p ? `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}` : '';
 }
 
 function compareEventsAsc(a: EventRow, b: EventRow): number {
@@ -277,6 +354,106 @@ function compareEventsAsc(a: EventRow, b: EventRow): number {
 
 function isGapLikeEvent(event: EventRow): boolean {
   return event.evidence_type === 'gap' || event.type === 'gap' || event.event_kind === 'gap';
+}
+
+export function isHumanNeedsYouEvent(ev: EventRow): boolean {
+  if (isGapLikeEvent(ev)) return false;
+  const payload = ev.payload_redacted ?? {};
+  return (
+    ev.type === 'needs_you' ||
+    payload.state === 'waiting_human' ||
+    payload.status === 'needs_you' ||
+    payload.status === 'needs-you' ||
+    payload.to_status === 'needs_you' ||
+    payload.to_status === 'needs-you' ||
+    payload.item_status === 'needs_you' ||
+    payload.item_status === 'needs-you' ||
+    payload.has_question_event === true ||
+    ev.event_label === '等待你的决定' ||
+    (ev.type === 'decision' &&
+      payload.state !== 'waiting' &&
+      ev.event_label !== '等待外部条件')
+  );
+}
+
+export function isExternalWaitingEvent(ev: EventRow): boolean {
+  if (isGapLikeEvent(ev) || isHumanNeedsYouEvent(ev)) return false;
+  const payload = ev.payload_redacted ?? {};
+  const terminalOrActive = new Set([
+    'done',
+    'completed',
+    'cancelled',
+    'canceled',
+    'working',
+    'in_progress',
+    'blocked',
+  ]);
+  const statusStr = String(payload.status ?? payload.to_status ?? payload.item_status ?? '');
+  return (
+    payload.state === 'waiting' ||
+    payload.status === 'waiting' ||
+    payload.to_status === 'waiting' ||
+    payload.item_status === 'waiting' ||
+    ev.type === 'waiting' ||
+    ev.event_label === '等待外部条件' ||
+    (payload.table === 'decision_gates' && payload.state !== 'done') ||
+    (payload.has_wait_event === true && !terminalOrActive.has(statusStr))
+  );
+}
+
+export function deriveEventDisplayState(
+  ev: EventRow,
+  fallback: DisplaySeatState = 'unknown',
+): DisplaySeatState {
+  if (isHumanNeedsYouEvent(ev)) return 'waiting_human';
+  if (isExternalWaitingEvent(ev)) return 'waiting';
+  const payload = ev.payload_redacted ?? {};
+  if (
+    payload.state === 'blocked' ||
+    payload.state === 'failed' ||
+    payload.status === 'blocked' ||
+    payload.to_status === 'blocked' ||
+    payload.item_status === 'blocked' ||
+    ev.type === 'failure' ||
+    ev.type === 'blocked'
+  ) {
+    return 'blocked';
+  }
+  if (
+    payload.state === 'working' ||
+    payload.status === 'working' ||
+    payload.status === 'in_progress' ||
+    payload.to_status === 'working' ||
+    payload.item_status === 'working' ||
+    payload.item_event_kind === 'wait_ended' ||
+    ev.type === 'dispatch' ||
+    ev.type === 'retry'
+  ) {
+    return 'working';
+  }
+  if (
+    payload.state === 'done' ||
+    payload.status === 'done' ||
+    payload.status === 'completed' ||
+    payload.to_status === 'done' ||
+    payload.item_status === 'done' ||
+    ev.type === 'done' ||
+    ev.type === 'completed'
+  ) {
+    return 'done';
+  }
+  if (
+    payload.state === 'idle' ||
+    payload.status === 'planned' ||
+    payload.status === 'cancelled' ||
+    payload.status === 'canceled' ||
+    payload.to_status === 'cancelled' ||
+    payload.to_status === 'canceled' ||
+    payload.item_status === 'cancelled'
+  ) {
+    return 'idle';
+  }
+  return fallback;
 }
 
 export function classifyTimelineKind(event: EventRow): TimelineKind {
@@ -429,7 +606,8 @@ export function buildDisplaySnapshot(
     if (isReplay) return projSeat;
     const snapSeat = snapSeatById.get(projSeat.id);
     if (!snapSeat) return projSeat;
-    const useSnapState = snapSeat.state !== 'unknown' || projSeat.state === 'unknown';
+    const useSnapState =
+      (snapSeat.state as string) !== 'unknown' || (projSeat.state as string) === 'unknown';
     return {
       ...projSeat,
       state: useSnapState ? snapSeat.state : projSeat.state,
@@ -481,13 +659,15 @@ export function buildDisplaySnapshot(
 
 export function formatSeatStatus(
   seatId: SeatId,
-  state: SeatState,
+  state: DisplaySeatState,
   inReplayGap: boolean,
 ): { label: string; tone: StatusTone } {
   if (inReplayGap) return { label: '覆盖不足', tone: 'muted' };
   switch (state) {
     case 'waiting_human':
       return { label: '等待你', tone: 'waiting' };
+    case 'waiting':
+      return { label: '等待中', tone: 'external_wait' };
     case 'blocked':
       return { label: '受阻', tone: 'waiting' };
     case 'source_error':
@@ -509,22 +689,34 @@ export function formatSeatStatus(
   }
 }
 
-function fallbackTaskTitle(state: SeatState, inReplayGap: boolean): string {
+function fallbackTaskTitle(
+  seatId: SeatId,
+  state: DisplaySeatState,
+  inReplayGap: boolean,
+): string {
   if (inReplayGap) return '最后已知状态待覆盖补齐';
   switch (state) {
     case 'waiting_human':
       return '待确认事项';
+    case 'waiting':
+      return '等待外部条件推进';
     case 'working':
+      if (seatId === 'assistant') return '正在汇总范围与决策';
+      if (seatId === 'coordinator') return '正在拆分与调度任务';
+      if (seatId === 'qa') return '正在执行独立验收';
+      if (seatId === 'scout') return '正在执行只读探查';
+      return '正在推进当前分派工作';
     case 'blocked':
-    case 'done':
+      return '当前推进受阻';
     case 'suspected_stall':
-      return '待命名任务';
-    case 'idle':
-      return '当前无进行中任务';
+      return '近期暂无新进展记录';
     case 'source_error':
-      return '来源状态受限';
+      return '数据源状态受限';
+    case 'done':
+    case 'idle':
+    case 'unknown':
     default:
-      return '尚无已观测任务';
+      return '暂无进行中任务';
   }
 }
 
@@ -639,9 +831,68 @@ export function buildRoleCardModels(params: {
     };
     const seatNode = view.nodes.find(n => n.seat === seatId);
     const seatEvents = eventsBySeat.get(seatId) ?? [];
+
+    // Track per-entity latest state to cleanly distinguish external waits from human needs_you.
+    const entityStates = new Map<string, DisplaySeatState>();
+    for (const ev of seatEvents) {
+      if (isGapLikeEvent(ev) || ev.type === 'usage') continue;
+      const ent = ev.entity_json;
+      const entityKey = ent.item_id ?? ent.session_id ?? ent.task_id ?? ev.source_key;
+      const derived = deriveEventDisplayState(ev, 'unknown');
+      if (derived !== 'unknown') {
+        entityStates.set(entityKey, derived);
+      }
+    }
+    let humanNeedsEntityCount = 0;
+    let externalWaitEntityCount = 0;
+    let activeWorkOrBlockCount = 0;
+    for (const st of entityStates.values()) {
+      if (st === 'waiting_human') humanNeedsEntityCount += 1;
+      else if (st === 'waiting') externalWaitEntityCount += 1;
+      else if (st === 'working' || st === 'blocked') activeWorkOrBlockCount += 1;
+    }
+
+    const rawSeatState = seatView.state as string;
+    const seatItemStatus = (seatView as unknown as Record<string, unknown>).item_status;
+    let effectiveState: DisplaySeatState;
+    let effectiveNeedsYouCount: number;
+    if (
+      rawSeatState === 'waiting' ||
+      (seatItemStatus === 'waiting' &&
+        rawSeatState !== 'waiting_human' &&
+        (seatView.needs_you ?? 0) === 0)
+    ) {
+      effectiveState = 'waiting';
+      effectiveNeedsYouCount = 0;
+    } else if (rawSeatState === 'waiting_human') {
+      if (externalWaitEntityCount > 0 && humanNeedsEntityCount === 0) {
+        effectiveState = 'waiting';
+        effectiveNeedsYouCount = 0;
+      } else {
+        effectiveState = 'waiting_human';
+        effectiveNeedsYouCount =
+          humanNeedsEntityCount > 0 ? humanNeedsEntityCount : Math.max(1, seatView.needs_you ?? 0);
+      }
+    } else if (
+      externalWaitEntityCount > 0 &&
+      activeWorkOrBlockCount === 0 &&
+      !['working', 'blocked', 'source_error', 'suspected_stall'].includes(rawSeatState)
+    ) {
+      effectiveState = 'waiting';
+      effectiveNeedsYouCount = humanNeedsEntityCount;
+    } else {
+      effectiveState = seatView.state;
+      effectiveNeedsYouCount =
+        humanNeedsEntityCount > 0
+          ? humanNeedsEntityCount
+          : externalWaitEntityCount > 0
+            ? 0
+            : (seatView.needs_you ?? 0);
+    }
+
     const { label: statusLabel, tone: statusTone } = formatSeatStatus(
       seatId,
-      seatView.state,
+      effectiveState,
       inReplayGap,
     );
 
@@ -682,22 +933,12 @@ export function buildRoleCardModels(params: {
 
       const nodeMatch = [...taskNodesById.values()].find(n => eventMatchesNodeId(ev, n.id));
       const title =
-        cleanHumanText(ev.task_title, 48) ??
-        cleanHumanText(nodeMatch?.task_title, 48) ??
+        cleanHumanText(ev.task_title, 100) ??
+        cleanHumanText(nodeMatch?.task_title, 100) ??
         cleanHumanNodeLabel(nodeMatch?.label, 'task') ??
-        (pid ? projectNames.get(pid) ?? '未命名项目' : '待命名任务');
+        (pid ? projectNames.get(pid) ?? '未命名项目' : meta.roleSub);
       const pName = pid ? (projectNames.get(pid) ?? '未命名项目') : (cleanHumanText(ev.project_name, 48) ?? '未命名项目');
-      const rawState = ev.payload_redacted?.state;
-      const itemState: SeatState =
-        rawState === 'waiting' || rawState === 'waiting_human' || ev.type === 'needs_you'
-          ? 'waiting_human'
-          : rawState === 'blocked' || ev.type === 'failure'
-            ? 'blocked'
-            : rawState === 'done' || ev.type === 'done'
-              ? 'done'
-              : rawState === 'working' || ev.type === 'dispatch' || ev.type === 'retry'
-                ? 'working'
-                : seatView.state;
+      const itemState = deriveEventDisplayState(ev, effectiveState);
       const itemStatus = formatSeatStatus(seatId, itemState, inReplayGap);
 
       itemMap.set(key, {
@@ -719,31 +960,83 @@ export function buildRoleCardModels(params: {
           projectIds.length,
         );
 
+    const STALE_COMPLETED_SUMMARY_RE = /^(?:任务已完成|单据已完成|阶段完成|执行实例已完成|分派已完成)/;
+    const latestExternalWaitEvent =
+      effectiveState === 'waiting'
+        ? ([...seatEvents].reverse().find(e => {
+            if (!isExternalWaitingEvent(e)) return false;
+            const ent = e.entity_json;
+            const ek = ent.item_id ?? ent.session_id ?? ent.task_id ?? e.source_key;
+            return entityStates.get(ek) === 'waiting';
+          }) ?? [...seatEvents].reverse().find(e => isExternalWaitingEvent(e)))
+        : undefined;
+    const waitTaskNode = latestExternalWaitEvent
+      ? [...taskNodesById.values()].find(n => eventMatchesNodeId(latestExternalWaitEvent, n.id))
+      : undefined;
+
     const latestEventWithTitle = [...seatEvents]
       .reverse()
-      .find(e => cleanHumanText(e.task_title, 48) !== null);
+      .find(e => cleanHumanText(e.task_title, 110) !== null);
     const latestEventWithSummary = [...seatEvents]
       .reverse()
       .find(e => cleanHumanText(e.summary, 140) !== null);
+    const latestNonCompletedSummaryEvent = [...seatEvents]
+      .reverse()
+      .find(e => {
+        const s = cleanHumanText(e.summary, 140);
+        return s !== null && !STALE_COMPLETED_SUMMARY_RE.test(s);
+      });
     const latestTaskNode = [...seatEvents]
       .reverse()
       .map(e => [...taskNodesById.values()].find(n => eventMatchesNodeId(e, n.id)))
       .find(Boolean);
 
-    const liveTaskTitle = !isReplay ? cleanHumanText(seatView.task_title, 60) : null;
-    const taskTitle =
-      liveTaskTitle ??
-      cleanHumanText(latestEventWithTitle?.task_title, 60) ??
-      cleanHumanText(latestTaskNode?.task_title, 60) ??
-      cleanHumanNodeLabel(latestTaskNode?.label, 'task') ??
-      fallbackTaskTitle(seatView.state, inReplayGap);
+    const waitTaskTitle =
+      cleanHumanText(latestExternalWaitEvent?.task_title, 110) ??
+      cleanHumanText(latestExternalWaitEvent?.payload_redacted?.task_title, 110) ??
+      cleanHumanText(waitTaskNode?.task_title, 110) ??
+      cleanHumanNodeLabel(waitTaskNode?.label, 'task');
+    const waitSummary =
+      cleanHumanText(latestExternalWaitEvent?.summary, 140) ??
+      cleanHumanText(waitTaskNode?.summary, 140) ??
+      (waitTaskTitle
+        ? `等待外部条件：${waitTaskTitle}`
+        : latestExternalWaitEvent
+          ? '当前正在等待外部条件推进。'
+          : null);
 
-    const liveSummary = !isReplay ? cleanHumanText(seatView.summary, 140) : null;
+    const liveTaskTitle = !isReplay ? cleanHumanText(seatView.task_title, 110) : null;
+    const explicitTaskTitle =
+      effectiveState === 'waiting' && rawSeatState !== 'waiting'
+        ? (waitTaskTitle ??
+          liveTaskTitle ??
+          cleanHumanText(latestEventWithTitle?.task_title, 110) ??
+          cleanHumanText(latestTaskNode?.task_title, 110) ??
+          cleanHumanNodeLabel(latestTaskNode?.label, 'task'))
+        : (liveTaskTitle ??
+          cleanHumanText(latestEventWithTitle?.task_title, 110) ??
+          cleanHumanText(latestTaskNode?.task_title, 110) ??
+          cleanHumanNodeLabel(latestTaskNode?.label, 'task'));
+    const hasExplicitTask = explicitTaskTitle !== null;
+    const taskTitle = explicitTaskTitle ?? fallbackTaskTitle(seatId, effectiveState, inReplayGap);
+
+    const rawLiveSummary = !isReplay ? cleanHumanText(seatView.summary, 140) : null;
+    const nonStaleLiveSummary =
+      rawLiveSummary && !STALE_COMPLETED_SUMMARY_RE.test(rawLiveSummary)
+        ? rawLiveSummary
+        : null;
     const summary =
-      liveSummary ??
-      cleanHumanText(latestEventWithSummary?.summary, 140) ??
-      cleanHumanText(latestTaskNode?.summary, 140) ??
-      null;
+      effectiveState === 'waiting'
+        ? (rawSeatState !== 'waiting'
+            ? (waitSummary ??
+              nonStaleLiveSummary ??
+              cleanHumanText(latestNonCompletedSummaryEvent?.summary, 140) ??
+              '当前正在等待外部条件推进。')
+            : (nonStaleLiveSummary ?? waitSummary ?? '当前正在等待外部条件推进。'))
+        : (rawLiveSummary ??
+          cleanHumanText(latestEventWithSummary?.summary, 140) ??
+          cleanHumanText(latestTaskNode?.summary, 140) ??
+          null);
 
     const liveProjectName = !isReplay ? cleanHumanText(seatView.project_name, 48) : null;
     let projectLabel: string | null = null;
@@ -766,16 +1059,19 @@ export function buildRoleCardModels(params: {
     let tagLabel: string | null = null;
     let tagTone: RoleCardModel['tagTone'] = null;
     if (!inReplayGap) {
-      if (seatView.state === 'waiting_human' || (seatView.needs_you ?? 0) > 0) {
+      if (effectiveState === 'waiting_human' || effectiveNeedsYouCount > 0) {
         tagLabel = '待你决定';
         tagTone = 'waiting';
-      } else if (seatView.state === 'blocked') {
+      } else if (effectiveState === 'blocked') {
         tagLabel = '推进受阻';
         tagTone = 'waiting';
+      } else if (effectiveState === 'waiting') {
+        tagLabel = '等待中';
+        tagTone = 'neutral';
       } else if (qaRoundValid !== null) {
         tagLabel = `QA ${qaRoundValid} / 2`;
         tagTone = 'review';
-      } else if (seatView.state === 'done') {
+      } else if (effectiveState === 'done') {
         tagLabel = '已完成';
         tagTone = 'review';
       }
@@ -786,10 +1082,11 @@ export function buildRoleCardModels(params: {
     return {
       id: seatId,
       meta,
-      state: seatView.state,
+      state: effectiveState,
       statusLabel,
       statusTone,
       taskTitle,
+      hasExplicitTask,
       summary,
       projectLabel,
       projectIds,
@@ -798,7 +1095,7 @@ export function buildRoleCardModels(params: {
       parallelCount,
       tagLabel,
       tagTone,
-      needsYouCount: seatView.needs_you ?? 0,
+      needsYouCount: effectiveNeedsYouCount,
       qaRound: qaRoundValid,
       qaApplicable: seatView.qa_applicable,
       selectId,
@@ -878,27 +1175,17 @@ export function buildProjectModels(params: {
     if (!evSeat) continue;
     const role = roleById.get(evSeat)!;
 
-    const rawState = ev.payload_redacted?.state;
-    const rowState: SeatState =
-      rawState === 'waiting' || rawState === 'waiting_human' || ev.type === 'needs_you'
-        ? 'waiting_human'
-        : rawState === 'blocked' || ev.type === 'failure'
-          ? 'blocked'
-          : rawState === 'done' || ev.type === 'done'
-            ? 'done'
-            : rawState === 'working' || ev.type === 'dispatch' || ev.type === 'retry'
-              ? 'working'
-              : role.state;
+    const rowState = deriveEventDisplayState(ev, role.state);
     const { label, tone } = formatSeatStatus(evSeat, rowState, inReplayGap);
 
     const taskNode = view.nodes.find(n => n.kind === 'task' && eventMatchesNodeId(ev, n.id));
     const taskTitle =
-      cleanHumanText(ev.task_title, 54) ??
-      cleanHumanText(taskNode?.task_title, 54) ??
+      cleanHumanText(ev.task_title, 100) ??
+      cleanHumanText(taskNode?.task_title, 100) ??
       cleanHumanNodeLabel(taskNode?.label, 'task') ??
       role.taskTitle;
 
-    if (rowState === 'waiting_human' || ev.type === 'needs_you') entry.needsYouCount += 1;
+    if (rowState === 'waiting_human' || isHumanNeedsYouEvent(ev)) entry.needsYouCount += 1;
     if (rowState === 'blocked') entry.hasBlocked = true;
     if (evSeat === 'qa' && role.qaRound !== null) entry.qaRound = role.qaRound;
 
@@ -991,6 +1278,57 @@ export function buildProjectModels(params: {
   );
 }
 
+function resolveEntityEndpointSeat(
+  type: string,
+  id: string,
+  links: LinkRow[],
+  atIso: string,
+  cache: Map<string, { seat: SeatId | null; confidence: Confidence }>,
+): { seat: SeatId | null; confidence: Confidence } {
+  if (!type || !id) return { seat: null, confidence: 'unknown' };
+  if (type === 'seat' && isSeatId(id)) {
+    return { seat: id, confidence: 'exact' };
+  }
+  if (type !== 'session' && type !== 'bot') {
+    return { seat: null, confidence: 'unknown' };
+  }
+  const key = `${atIso}|${type}:${id}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const resolved = resolveSeat([{ type, id }], links, atIso);
+  const out = { seat: resolved.seat, confidence: resolved.confidence };
+  cache.set(key, out);
+  return out;
+}
+
+function resolveGraphNodeEndpointSeat(
+  nodeId: string,
+  nodeById: Map<string, GraphNode>,
+  links: LinkRow[],
+  atIso: string,
+  cache: Map<string, { seat: SeatId | null; confidence: Confidence }>,
+): { seat: SeatId | null; confidence: Confidence } {
+  const node = nodeById.get(nodeId);
+  if (node?.seat && isSeatId(node.seat)) {
+    return { seat: node.seat, confidence: 'exact' };
+  }
+  if (nodeId.startsWith('seat:')) {
+    const sid = nodeId.slice(5);
+    if (isSeatId(sid)) return { seat: sid, confidence: 'exact' };
+  }
+  if (nodeId.startsWith('item:')) {
+    const parts = nodeId.split(':');
+    if (parts.length >= 4) {
+      const entType = parts[2];
+      const entId = parts.slice(3).join(':');
+      if (entType === 'session' || entType === 'bot') {
+        return resolveEntityEndpointSeat(entType, entId, links, atIso, cache);
+      }
+    }
+  }
+  return { seat: null, confidence: 'unknown' };
+}
+
 export function buildPanoramaConnectors(params: {
   view: Snapshot;
   links: LinkRow[];
@@ -1009,6 +1347,7 @@ export function buildPanoramaConnectors(params: {
   );
   const eventById = new Map(view.events.map(e => [e.event_id, e]));
   const nodeById = new Map(view.nodes.map(n => [n.id, n]));
+  const endpointCache = new Map<string, { seat: SeatId | null; confidence: Confidence }>();
 
   // Map task/item/project entities to seats linked via active edges so task-mediated links draw cleanly.
   const entityToSeats = new Map<string, { seat: SeatId; link: LinkRow }[]>();
@@ -1020,101 +1359,144 @@ export function buildPanoramaConnectors(params: {
     }
   };
 
-  for (const l of activeLinks) {
-    if (l.from_type === 'seat' && isSeatId(l.from_id) && l.to_type !== 'seat') {
-      addEntitySeat(`${l.to_type}:${l.to_id}`, l.from_id, l);
-    }
-    if (l.to_type === 'seat' && isSeatId(l.to_id) && l.from_type !== 'seat') {
-      addEntitySeat(`${l.from_type}:${l.from_id}`, l.to_id, l);
-    }
-  }
-
   const connectors = new Map<string, PanoramaConnector>();
-  const upsertConnector = (conn: PanoramaConnector) => {
+  const connectorMeta = new Map<string, { hasEvent: boolean; sortIso: string }>();
+  const upsertConnector = (
+    conn: PanoramaConnector,
+    meta: { hasEvent: boolean; sortIso: string },
+  ) => {
     if (conn.fromSeat === conn.toSeat) return;
     if (!showInferred && conn.kind === 'inferred') return;
     const key = `${conn.fromSeat}->${conn.toSeat}`;
     const existing = connectors.get(key);
     if (!existing) {
       connectors.set(key, conn);
+      connectorMeta.set(key, meta);
       return;
     }
+    const prevMeta = connectorMeta.get(key) ?? { hasEvent: false, sortIso: '' };
     const rank = (k: PanoramaConnector['kind']) =>
       k === 'message' ? 3 : k === 'dependency' ? 2 : 1;
-    if (rank(conn.kind) > rank(existing.kind)) {
+    const newRank = rank(conn.kind);
+    const oldRank = rank(existing.kind);
+    if (
+      newRank > oldRank ||
+      (newRank === oldRank &&
+        ((meta.hasEvent && !prevMeta.hasEvent) ||
+          (meta.hasEvent === prevMeta.hasEvent && meta.sortIso >= prevMeta.sortIso)))
+    ) {
       connectors.set(key, conn);
+      connectorMeta.set(key, meta);
     }
   };
 
-  // 1. Direct seat -> seat links
+  // 1. Direct seat/session/bot -> seat/session/bot links (resolved via binding graph)
   for (const l of activeLinks) {
-    if (
-      l.from_type === 'seat' &&
-      l.to_type === 'seat' &&
-      isSeatId(l.from_id) &&
-      isSeatId(l.to_id)
-    ) {
-      const ev = l.evidence_ref ? eventById.get(l.evidence_ref) : undefined;
-      const isInferred = l.confidence !== 'exact' || !l.evidence_ref;
-      const kind: PanoramaConnector['kind'] = isInferred
-        ? 'inferred'
-        : l.relation === 'message'
-          ? 'message'
-          : 'dependency';
-      const fromMeta = SEAT_META[l.from_id];
-      const toMeta = SEAT_META[l.to_id];
-      const summary =
-        cleanHumanText(ev?.summary, 120) ??
-        cleanHumanText(ev?.event_label, 80) ??
-        (kind === 'inferred'
-          ? '两条记录存在关联线索，但尚无直接交接证据。'
-          : kind === 'message'
-            ? `${fromMeta.roleName} 向 ${toMeta.roleName} 发起已观测交接。`
-            : `${fromMeta.roleName} 与 ${toMeta.roleName} 存在确定依赖关系。`);
+    const fromRes = resolveEntityEndpointSeat(
+      l.from_type,
+      l.from_id,
+      links,
+      atIso,
+      endpointCache,
+    );
+    const toRes = resolveEntityEndpointSeat(
+      l.to_type,
+      l.to_id,
+      links,
+      atIso,
+      endpointCache,
+    );
+    if (fromRes.seat && !toRes.seat && l.to_type !== 'seat') {
+      addEntitySeat(`${l.to_type}:${l.to_id}`, fromRes.seat, l);
+    }
+    if (toRes.seat && !fromRes.seat && l.from_type !== 'seat') {
+      addEntitySeat(`${l.from_type}:${l.from_id}`, toRes.seat, l);
+    }
+    if (!fromRes.seat || !toRes.seat || fromRes.seat === toRes.seat) continue;
 
-      upsertConnector({
+    const ev = l.evidence_ref ? eventById.get(l.evidence_ref) : undefined;
+    const isInferred =
+      l.confidence !== 'exact' ||
+      !l.evidence_ref ||
+      fromRes.confidence !== 'exact' ||
+      toRes.confidence !== 'exact';
+    const kind: PanoramaConnector['kind'] = isInferred
+      ? 'inferred'
+      : l.relation === 'message'
+        ? 'message'
+        : 'dependency';
+    const fromMeta = SEAT_META[fromRes.seat];
+    const toMeta = SEAT_META[toRes.seat];
+    const summary =
+      cleanHumanText(ev?.summary, 120) ??
+      cleanHumanText(ev?.event_label, 80) ??
+      (kind === 'inferred'
+        ? '两条记录存在关联线索，但尚无直接交接证据。'
+        : kind === 'message'
+          ? `${fromMeta.roleName} 向 ${toMeta.roleName} 发起已观测交接。`
+          : `${fromMeta.roleName} 与 ${toMeta.roleName} 存在确定依赖关系。`);
+
+    upsertConnector(
+      {
         id: l.link_id,
-        fromSeat: l.from_id,
-        toSeat: l.to_id,
+        fromSeat: fromRes.seat,
+        toSeat: toRes.seat,
         kind,
         confidence: isInferred ? 'inferred' : 'exact',
         selectId: l.link_id,
         title: `${fromMeta.roleName} → ${toMeta.roleName}`,
         summary,
         timeLabel: formatClockTime(ev?.source_time ?? ev?.observed_at ?? l.valid_from),
-      });
-    }
+      },
+      { hasEvent: Boolean(ev), sortIso: ev?.observed_at ?? l.valid_from },
+    );
   }
 
-  // 2. Direct seat -> seat graph edges (in case snapshot.edges contains edges absent in links)
+  // 2. Graph edges (resolve seat nodes and item:*:session|bot:* nodes via binding graph)
   for (const e of view.edges) {
-    const fromNode = nodeById.get(e.from);
-    const toNode = nodeById.get(e.to);
-    const fromSeat =
-      fromNode?.seat ?? (e.from.startsWith('seat:') && isSeatId(e.from.slice(5)) ? (e.from.slice(5) as SeatId) : null);
-    const toSeat =
-      toNode?.seat ?? (e.to.startsWith('seat:') && isSeatId(e.to.slice(5)) ? (e.to.slice(5) as SeatId) : null);
-    if (!fromSeat || !toSeat) continue;
+    const fromRes = resolveGraphNodeEndpointSeat(
+      e.from,
+      nodeById,
+      links,
+      atIso,
+      endpointCache,
+    );
+    const toRes = resolveGraphNodeEndpointSeat(
+      e.to,
+      nodeById,
+      links,
+      atIso,
+      endpointCache,
+    );
+    if (!fromRes.seat || !toRes.seat || fromRes.seat === toRes.seat) continue;
     const ev = e.evidence_ref ? eventById.get(e.evidence_ref) : undefined;
-    const fromMeta = SEAT_META[fromSeat];
-    const toMeta = SEAT_META[toSeat];
-    const kind: PanoramaConnector['kind'] = e.kind === 'inferred' ? 'inferred' : e.kind;
-    upsertConnector({
-      id: e.id,
-      fromSeat,
-      toSeat,
-      kind,
-      confidence: e.confidence,
-      selectId: e.id,
-      title: `${fromMeta.roleName} → ${toMeta.roleName}`,
-      summary:
-        cleanHumanText(ev?.summary, 120) ??
-        cleanHumanText(ev?.event_label, 80) ??
-        (kind === 'inferred'
-          ? '推断协作关联，需在技术证据中核验。'
-          : `${fromMeta.roleName} 与 ${toMeta.roleName} 的已观测协作。`),
-      timeLabel: formatClockTime(ev?.source_time ?? ev?.observed_at),
-    });
+    const fromMeta = SEAT_META[fromRes.seat];
+    const toMeta = SEAT_META[toRes.seat];
+    const isInferred =
+      e.kind === 'inferred' ||
+      e.confidence !== 'exact' ||
+      fromRes.confidence !== 'exact' ||
+      toRes.confidence !== 'exact';
+    const kind: PanoramaConnector['kind'] = isInferred ? 'inferred' : e.kind;
+    upsertConnector(
+      {
+        id: e.id,
+        fromSeat: fromRes.seat,
+        toSeat: toRes.seat,
+        kind,
+        confidence: isInferred ? 'inferred' : e.confidence,
+        selectId: e.id,
+        title: `${fromMeta.roleName} → ${toMeta.roleName}`,
+        summary:
+          cleanHumanText(ev?.summary, 120) ??
+          cleanHumanText(ev?.event_label, 80) ??
+          (kind === 'inferred'
+            ? '推断协作关联，需在技术证据中核验。'
+            : `${fromMeta.roleName} 与 ${toMeta.roleName} 的已观测协作。`),
+        timeLabel: formatClockTime(ev?.source_time ?? ev?.observed_at),
+      },
+      { hasEvent: Boolean(ev), sortIso: ev?.observed_at ?? '' },
+    );
   }
 
   // 3. Task-mediated seat-to-seat collaboration (coordinator -> worker via shared task, worker-a || worker-b -> qa)
@@ -1146,21 +1528,24 @@ export function buildPanoramaConnectors(params: {
             ? 'message'
             : 'dependency';
         const linkId = b.link.link_id;
-        upsertConnector({
-          id: `via:${entityKey}:${a.seat}:${b.seat}`,
-          fromSeat: a.seat,
-          toSeat: b.seat,
-          kind,
-          confidence: inferred ? 'inferred' : 'exact',
-          selectId: linkId,
-          title: `${fromMeta.roleName} → ${toMeta.roleName}`,
-          summary:
-            cleanHumanText(ev?.summary, 120) ??
-            (inferred
-              ? '两条记录共享关联线索，但尚无直接交接证据。'
-              : '基于同一任务记录的协作依赖。'),
-          timeLabel: formatClockTime(ev?.source_time ?? ev?.observed_at ?? b.link.valid_from),
-        });
+        upsertConnector(
+          {
+            id: `via:${entityKey}:${a.seat}:${b.seat}`,
+            fromSeat: a.seat,
+            toSeat: b.seat,
+            kind,
+            confidence: inferred ? 'inferred' : 'exact',
+            selectId: linkId,
+            title: `${fromMeta.roleName} → ${toMeta.roleName}`,
+            summary:
+              cleanHumanText(ev?.summary, 120) ??
+              (inferred
+                ? '两条记录共享关联线索，但尚无直接交接证据。'
+                : '基于同一任务记录的协作依赖。'),
+            timeLabel: formatClockTime(ev?.source_time ?? ev?.observed_at ?? b.link.valid_from),
+          },
+          { hasEvent: Boolean(ev), sortIso: ev?.observed_at ?? b.link.valid_from },
+        );
       }
     }
   }
@@ -1308,7 +1693,7 @@ export function buildAttentionItems(params: {
         ev =>
           !isGapLikeEvent(ev) &&
           resolveEventSeat(ev, links, atIso, resolveCache) === role.id &&
-          (classifyTimelineKind(ev) === 'decision' || classifyTimelineKind(ev) === 'blocked'),
+          (isDecision ? isHumanNeedsYouEvent(ev) : classifyTimelineKind(ev) === 'blocked'),
       );
 
     items.push({
@@ -1341,9 +1726,40 @@ export function buildRecentHandoffs(params: {
   const { view, links, connectors, atIso, inReplayGap } = params;
   if (inReplayGap) return [];
 
-  const items: HandoffItem[] = [];
   const seenIds = new Set<string>();
   const resolveCache = new Map<string, SeatId | null>();
+  const endpointCache = new Map<string, { seat: SeatId | null; confidence: Confidence }>();
+
+  const linksByEvidenceRef = new Map<string, LinkRow[]>();
+  for (const l of links) {
+    if (
+      (l.relation !== 'message' && l.relation !== 'dependency') ||
+      l.confidence !== 'exact' ||
+      !l.evidence_ref ||
+      l.valid_from > atIso ||
+      (l.valid_to && l.valid_to <= atIso)
+    ) {
+      continue;
+    }
+    const list = linksByEvidenceRef.get(l.evidence_ref) ?? [];
+    list.push(l);
+    linksByEvidenceRef.set(l.evidence_ref, list);
+  }
+
+  const resolvePayloadPartySeat = (botId: unknown, sessionId: unknown): SeatId | null => {
+    const refs: { type: string; id: string }[] = [];
+    if (typeof botId === 'string' && botId.length > 0) refs.push({ type: 'bot', id: botId });
+    if (typeof sessionId === 'string' && sessionId.length > 0) {
+      refs.push({ type: 'session', id: sessionId });
+    }
+    if (refs.length === 0) return null;
+    const key = `${atIso}|party|${typeof botId === 'string' ? botId : ''}|${typeof sessionId === 'string' ? sessionId : ''}`;
+    const cached = resolveCache.get(key);
+    if (cached !== undefined) return cached;
+    const seat = resolveSeat(refs, links, atIso).seat;
+    resolveCache.set(key, seat);
+    return seat;
+  };
 
   // Prefer explicit handoff and qa_feedback events over plain assignments; never attribute inferred edges as handoff senders.
   const exactConnectors = connectors.filter(c => c.kind === 'message' || c.kind === 'dependency');
@@ -1361,20 +1777,66 @@ export function buildRecentHandoffs(params: {
   });
   const candidateEvents = primaryEvents.length > 0 ? primaryEvents : allRelevant;
 
+  const collected: HandoffItem[] = [];
   for (const ev of candidateEvents) {
-    if (items.length >= 4) break;
     const kind = classifyTimelineKind(ev);
-    const seatId = resolveEventSeat(ev, links, atIso, resolveCache);
-    const matchingConn = seatId
-      ? exactConnectors.find(c => c.toSeat === seatId) ??
-        exactConnectors.find(c => c.fromSeat === seatId)
-      : undefined;
+    let fromSeat: SeatId | null = null;
+    let toSeat: SeatId | null = null;
 
-    const fromSeat =
-      matchingConn?.fromSeat ?? (seatId && kind === 'assignment' ? 'coordinator' : seatId);
-    const toSeat = matchingConn?.toSeat ?? seatId;
+    // 1. Resolve direction from active exact message/dependency link referencing this event.
+    const evLinks = linksByEvidenceRef.get(ev.event_id) ?? [];
+    for (const l of evLinks) {
+      const fromRes = resolveEntityEndpointSeat(l.from_type, l.from_id, links, atIso, endpointCache);
+      const toRes = resolveEntityEndpointSeat(l.to_type, l.to_id, links, atIso, endpointCache);
+      if (fromRes.seat && toRes.seat && fromRes.seat !== toRes.seat) {
+        fromSeat = fromRes.seat;
+        toSeat = toRes.seat;
+        break;
+      }
+      if (!fromSeat && fromRes.seat) fromSeat = fromRes.seat;
+      if (!toSeat && toRes.seat) toSeat = toRes.seat;
+    }
+
+    // 2. Fill missing side from event payload sender/recipient fields when exact.
+    if (ev.confidence === 'exact') {
+      const p = ev.payload_redacted ?? {};
+      if (!fromSeat) fromSeat = resolvePayloadPartySeat(p.from_bot_id, p.from_session_id);
+      if (!toSeat) toSeat = resolvePayloadPartySeat(p.to_bot_id, p.to_session_id);
+    }
+
+    // 3. Fallback to event seat binding (never inventing a cross-seat self-loop).
+    const seatId = resolveEventSeat(ev, links, atIso, resolveCache);
+    if (!fromSeat && !toSeat && seatId) {
+      if (kind === 'assignment' && seatId !== 'coordinator') {
+        fromSeat = 'coordinator';
+        toSeat = seatId;
+      } else {
+        const exactConn = exactConnectors.find(c => c.selectId === ev.event_id);
+        if (exactConn) {
+          fromSeat = exactConn.fromSeat;
+          toSeat = exactConn.toSeat;
+        } else {
+          fromSeat = seatId;
+          toSeat = null;
+        }
+      }
+    } else if (fromSeat && !toSeat && seatId && seatId !== fromSeat) {
+      toSeat = seatId;
+    } else if (!fromSeat && toSeat && seatId && seatId !== toSeat) {
+      fromSeat = seatId;
+    }
+
+    // 4. Hard self-loop normalization: never allow X -> X.
+    if (fromSeat && toSeat && fromSeat === toSeat) {
+      toSeat = null;
+    }
+
     const fromLabel = fromSeat ? SEAT_META[fromSeat].roleName : '团队成员';
-    const toLabel = toSeat ? SEAT_META[toSeat].roleName : '协作成员';
+    const toLabel = toSeat
+      ? SEAT_META[toSeat].roleName
+      : fromSeat
+        ? SEAT_META[fromSeat].roleName
+        : '协作成员';
     const title =
       cleanHumanText(ev.event_label, 48) ??
       cleanHumanText(ev.task_title, 48) ??
@@ -1386,10 +1848,10 @@ export function buildRecentHandoffs(params: {
     const summary = cleanHumanText(ev.summary, 110);
 
     seenIds.add(ev.event_id);
-    items.push({
+    collected.push({
       id: ev.event_id,
-      fromSeat: fromSeat ?? null,
-      toSeat: toSeat ?? null,
+      fromSeat,
+      toSeat,
       fromLabel,
       toLabel,
       title,
@@ -1402,10 +1864,9 @@ export function buildRecentHandoffs(params: {
 
   // Also include observed message connectors whose backing event wasn't already listed.
   for (const conn of exactConnectors) {
-    if (items.length >= 4) break;
     if (conn.kind !== 'message') continue;
     if (seenIds.has(conn.selectId)) continue;
-    items.push({
+    collected.push({
       id: conn.id,
       fromSeat: conn.fromSeat,
       toSeat: conn.toSeat,
@@ -1419,5 +1880,12 @@ export function buildRecentHandoffs(params: {
     });
   }
 
-  return items;
+  // Prioritize genuine cross-seat handoffs (newest-first) before single-seat fallbacks.
+  const crossSeat = collected.filter(
+    item => item.fromSeat && item.toSeat && item.fromSeat !== item.toSeat,
+  );
+  const singleSeat = collected.filter(
+    item => !item.fromSeat || !item.toSeat || item.fromSeat === item.toSeat,
+  );
+  return [...crossSeat, ...singleSeat].slice(0, 4);
 }
