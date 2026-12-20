@@ -7,87 +7,232 @@ import assert from 'node:assert/strict';
 
 const types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'};
 
+const NOISE_PATTERNS=[
+  ['UUID',/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i],
+  ['ws- token',/\bws-[0-9a-z_-]{4,}\b/i],
+  ['SHA-256/long hex hash',/\b[0-9a-f]{24,64}\b/i],
+  ['protocol field name',/\b(?:seq|source_key|source_version)\b/i],
+  ['other-event brick',/其他事件/],
+  ['local path leak',/(?:file:\/\/|\/Users\/|\/home\/|[A-Za-z]:\\)/i],
+  ['fabricated/raw missing value',/(?:NaN|undefined|null)/],
+  ['fabricated quota line',/额度占比|额度\s*\d+%/],
+];
+
+function assertZeroNoise(text, label){
+  for(const [name,re] of NOISE_PATTERNS){
+    const match=text.match(re);
+    assert.ok(!match,`${label} leaked ${name}: ${match?.[0]}`);
+  }
+}
+
 async function startStaticServer(rootDir){
   const root=resolve(rootDir);
   const server=createServer(async(req,res)=>{
     try {
       const p=resolve(root,'.'+decodeURIComponent(new URL(req.url,'http://127.0.0.1').pathname));
       if(!p.startsWith(root+sep))throw Error('denied');
-      const bytes=await readFile(p);res.writeHead(200,{'content-type':types[extname(p)]||'application/octet-stream'});res.end(bytes);
+      const bytes=await readFile(p);
+      res.writeHead(200,{'content-type':types[extname(p)]||'application/octet-stream'});
+      res.end(bytes);
     } catch {res.writeHead(404);res.end();}
   });
   await new Promise(done=>server.listen(0,'127.0.0.1',done));
   return {server,port:server.address().port};
 }
 
-function buildWave1Snapshot(){
-  const t0=Date.parse('2026-12-19T02:00:00.000Z');
+function buildRichSnapshot(){
+  const t0=Date.parse('2026-12-20T02:00:00.000Z');
   const min=60_000;
   const iso=offsetMin=>new Date(t0+offsetMin*min).toISOString();
   const baseEv=(seq,event_id,type,offsetMin,entity_json,payload_redacted,extra={})=>({
     seq,
     event_id,
-    source:extra.source??'synthetic-w1',
+    source:extra.source??'orchestration',
     source_instance:extra.source_instance??'src-ok',
-    source_key:extra.source_key??event_id,
+    source_key:extra.source_key??`sk-${event_id}`,
     type,
     source_time:extra.source_time===undefined?iso(offsetMin):extra.source_time,
     observed_at:iso(offsetMin),
     entity_json,
     payload_redacted,
-    evidence_type:extra.evidence_type??(type==='gap'?'gap':'observed_event'),
+    evidence_type:extra.evidence_type??(type==='gap'?'gap':'observed_snapshot'),
     confidence:extra.confidence??(type==='gap'?'unknown':'exact'),
-    source_version:extra.source_version??'w1-v1',
+    source_version:extra.source_version??'v2-rich',
+    ...(extra.event_kind!==undefined?{event_kind:extra.event_kind}:{}),
+    ...(extra.event_label!==undefined?{event_label:extra.event_label}:{}),
+    ...(extra.task_title!==undefined?{task_title:extra.task_title}:{}),
+    ...(extra.summary!==undefined?{summary:extra.summary}:{}),
+    ...(extra.project_name!==undefined?{project_name:extra.project_name}:{}),
   });
+
   const events=[
-    baseEv(10,'w1-bind-1','session_observed',0,{project_id:'proj-1',bot_id:'bot-a',session_id:'s-mh'},{state:'working'}),
-    baseEv(11,'w1-bind-2','session_observed',2,{project_id:'proj-1',session_id:'s-mh',agy_seat:'worker-a'},{state:'working'}),
-    baseEv(12,'w1-ev-mh','dispatch',5,{project_id:'proj-1',task_id:'task-mh',bot_id:'bot-a'},{state:'working'}),
-    baseEv(13,'w1-ev-conflict','dispatch',8,{project_id:'proj-1',session_id:'s-conflict'},{state:'blocked'}),
-    baseEv(14,'w1-gap-short','gap',12,{},{from:iso(10),to:iso(12),reason:'transient_pause'},{source:'observer',source_instance:'src-degraded',source_time:null}),
-    baseEv(15,'w1-gap-retention','gap',20,{},{from:iso(-30),to:iso(0),reason:'retention_trim',first_seq:1,last_seq:250},{source:'observer',source_instance:'src-stale',source_time:null}),
-    baseEv(16,'w1-ev-inf','state_observed',25,{project_id:'proj-1',task_id:'task-inf'},{state:'working'},{confidence:'inferred',evidence_type:'heuristic'}),
-    baseEv(17,'w1-gap-long','gap',150,{},{from:iso(30),to:iso(150),reason:'collector_unobserved'},{source:'observer',source_instance:'src-degraded',source_time:null}),
-    baseEv(18,'w1-ev-end','done',180,{project_id:'proj-1',task_id:'task-mh',agy_seat:'worker-a'},{state:'done'}),
+    baseEv(10,'rich-gap-ret','gap',0,{},{from:iso(-30),to:iso(0),reason:'retention_trim',first_seq:1,last_seq:9},{source:'observer',source_instance:'src-stale',source_time:null,event_kind:'gap',event_label:'采集覆盖缺口'}),
+    baseEv(11,'rich-need-1','needs_you',2,{project_id:'proj-alpha',bot_id:'bot-asst',session_id:'s-asst',item_id:'item-1'},{state:'waiting_human'},{source:'bot_items',event_kind:'decision',event_label:'等待你的决定',task_title:'确认发布范围与验收口径',summary:'需要你确认本次只更新测试与文档领地',project_name:'协作观察台'}),
+    baseEv(12,'rich-disp-wa-1','dispatch',5,{project_id:'proj-alpha',bot_id:'bot-wa',session_id:'s-wa-1',task_id:'task-a1'},{state:'working'},{event_kind:'assignment',event_label:'分派任务',task_title:'实现看板全景与抽屉视图',summary:'正在推进三栏协作全景与抽屉概览页',project_name:'协作观察台'}),
+    baseEv(13,'rich-disp-wa-2','dispatch',8,{project_id:'proj-beta',bot_id:'bot-wa',session_id:'s-wa-2',task_id:'task-b1'},{state:'working'},{event_kind:'assignment',event_label:'分派任务',task_title:'补齐网关重试指标采集',summary:'同步第二个并行项目的回归验证',project_name:'接口网关'}),
+    baseEv(14,'rich-gap-short','gap',12,{},{from:iso(10),to:iso(14),reason:'transient_pause'},{source:'observer',source_instance:'src-degraded',source_time:null,event_kind:'gap',event_label:'采集覆盖缺口'}),
+    baseEv(15,'rich-handoff-1','handoff',16,{project_id:'proj-alpha',bot_id:'bot-wa',session_id:'s-wa-1',task_id:'task-a1'},{state:'done',outcome:'answered'},{event_kind:'handoff',event_label:'交接已回复',task_title:'交接 UI 重构结果等待复核',summary:'已完成主视图与侧栏联调并提交复核',project_name:'协作观察台'}),
+    baseEv(16,'rich-other-1','state_observed',18,{project_id:'proj-alpha',bot_id:'bot-scout',session_id:'s-scout'},{state:'idle'},{event_kind:'other'}),
+    baseEv(17,'rich-qa-1','qa_reject',22,{project_id:'proj-alpha',bot_id:'bot-qa',session_id:'s-qa',task_id:'task-a1'},{round:1,state:'working'},{source:'qa',event_kind:'qa_feedback',event_label:'QA 反馈 1/2',task_title:'独立盲审首轮验收',summary:'发现窄栏缺口标签待隐藏，已反馈修复',project_name:'协作观察台'}),
+    baseEv(18,'rich-block-wb','state_observed',25,{project_id:'proj-beta',bot_id:'bot-wb',session_id:'s-wb',task_id:'task-b2'},{state:'blocked'},{event_kind:'blocked',event_label:'任务受阻',task_title:'补齐网关重试指标采集',summary:'等待上游测试环境恢复',project_name:'接口网关'}),
+    baseEv(19,'rich-inf-1','state_observed',27,{project_id:'proj-beta',task_id:'task-inf'},{state:'working'},{confidence:'inferred',evidence_type:'heuristic',event_kind:'other'}),
+    baseEv(20,'rich-gap-long','gap',150,{},{from:iso(30),to:iso(150),reason:'collector_unobserved'},{source:'observer',source_instance:'src-degraded',source_time:null,event_kind:'gap',event_label:'采集覆盖缺口'}),
+    baseEv(21,'rich-done-1','done',180,{project_id:'proj-alpha',bot_id:'bot-qa',session_id:'s-qa',task_id:'task-a1'},{state:'done'},{event_kind:'completed',event_label:'任务完成',task_title:'完成回归核验与抽屉验收',summary:'主流程与窄屏零溢出检查通过',project_name:'协作观察台'}),
   ];
+
+  const page2Event=baseEv(22,'rich-page2-ev','done',180,{project_id:'proj-beta',bot_id:'bot-wb',session_id:'s-wb',task_id:'task-b2'},{state:'done'},{event_kind:'completed',event_label:'分页补齐完成',task_title:'增量加载里程碑验证',summary:'通过分页接口补齐的新增里程碑',project_name:'接口网关'});
+
   const links=[
-    {link_id:'l-mh-1',from_type:'bot',from_id:'bot-a',to_type:'session',to_id:'s-mh',relation:'binding',evidence_ref:'w1-bind-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
-    {link_id:'l-mh-2',from_type:'session',from_id:'s-mh',to_type:'seat',to_id:'worker-a',relation:'binding',evidence_ref:'w1-bind-2',confidence:'exact',valid_from:iso(-60),valid_to:null},
-    {link_id:'l-acct',from_type:'account',from_id:'shared-acct',to_type:'bot',to_id:'bot-a',relation:'binding',evidence_ref:'w1-bind-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
-    {link_id:'l-cf-a',from_type:'session',from_id:'s-conflict',to_type:'seat',to_id:'worker-a',relation:'binding',evidence_ref:'w1-ev-conflict',confidence:'exact',valid_from:iso(-60),valid_to:null},
-    {link_id:'l-cf-b',from_type:'session',from_id:'s-conflict',to_type:'seat',to_id:'worker-b',relation:'binding',evidence_ref:'w1-ev-conflict',confidence:'exact',valid_from:iso(-60),valid_to:null},
-    {link_id:'l-inf',from_type:'project',from_id:'proj-1',to_type:'task',to_id:'task-inf',relation:'dependency',evidence_ref:null,confidence:'inferred',valid_from:iso(25),valid_to:null},
+    {link_id:'l-asst',from_type:'bot',from_id:'bot-asst',to_type:'seat',to_id:'assistant',relation:'binding',evidence_ref:'rich-need-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'l-coord-wa',from_type:'seat',from_id:'coordinator',to_type:'seat',to_id:'worker-a',relation:'dependency',evidence_ref:'rich-disp-wa-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'l-asst-coord',from_type:'seat',from_id:'assistant',to_type:'seat',to_id:'coordinator',relation:'message',evidence_ref:'rich-need-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'l-wa-qa',from_type:'seat',from_id:'worker-a',to_type:'seat',to_id:'qa',relation:'message',evidence_ref:'rich-handoff-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'l-wb-scout-inf',from_type:'seat',from_id:'worker-b',to_type:'seat',to_id:'scout',relation:'dependency',evidence_ref:null,confidence:'inferred',valid_from:iso(27),valid_to:null},
+    {link_id:'l-wa-bot',from_type:'bot',from_id:'bot-wa',to_type:'seat',to_id:'worker-a',relation:'binding',evidence_ref:'rich-disp-wa-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'l-wb-bot',from_type:'bot',from_id:'bot-wb',to_type:'seat',to_id:'worker-b',relation:'binding',evidence_ref:'rich-done-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'l-qa-bot',from_type:'bot',from_id:'bot-qa',to_type:'seat',to_id:'qa',relation:'binding',evidence_ref:'rich-qa-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'l-scout-bot',from_type:'bot',from_id:'bot-scout',to_type:'seat',to_id:'scout',relation:'binding',evidence_ref:'rich-other-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'l-acct',from_type:'account',from_id:'shared-acct',to_type:'bot',to_id:'bot-wa',relation:'binding',evidence_ref:'rich-disp-wa-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
   ];
-  // Intentionally scrambled order to verify severity sorting in panel/
+
   const sources=[
     {id:'src-ok',last_success_at:iso(180),poll_ms:2000,state:'ok',message:'正常',stale:false},
-    {id:'src-disabled',last_success_at:null,poll_ms:30000,state:'disabled',message:'未配置映射',stale:false},
-    {id:'src-stale',last_success_at:iso(0),poll_ms:2000,state:'ok',message:'等待更新',stale:true},
-    {id:'src-unknown',last_success_at:null,poll_ms:30000,state:'unknown',message:'等待宿主状态事件',stale:false},
     {id:'src-degraded',last_success_at:iso(12),poll_ms:2000,state:'degraded',message:'容量保护中',stale:false},
+    {id:'src-stale',last_success_at:iso(0),poll_ms:2000,state:'ok',message:'等待更新',stale:true},
     {id:'src-incompatible',last_success_at:null,poll_ms:2000,state:'incompatible',message:'schema 指纹不匹配',stale:false},
   ];
+
   const seats=[
-    {id:'assistant',role:'主秘书',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
-    {id:'coordinator',role:'协调者',state:'idle',needs_you:0,sessions:0,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
-    {id:'worker-a',role:'Worker A',state:'working',needs_you:0,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:1200,quota_fraction:null},
-    {id:'worker-b',role:'Worker B',state:'blocked',needs_you:0,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:800,quota_fraction:null},
-    {id:'qa',role:'只读盲审 QA',state:'done',needs_you:0,sessions:0,qa_round:1,qa_applicable:true,usage_tokens:null,quota_fraction:null},
-    {id:'scout',role:'侦察与限额替补',state:'unknown',needs_you:0,sessions:0,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+    {id:'assistant',role:'主秘书',state:'waiting_human',needs_you:1,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'确认发布范围与验收口径',summary:'需要你确认本次只更新测试与文档领地'},
+    {id:'coordinator',role:'协调者',state:'working',needs_you:0,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'拆分并行任务与盯盘',summary:'正在协调主视图与回归测试进度'},
+    {
+      id:'worker-a',role:'Worker A',state:'working',needs_you:0,sessions:2,qa_round:null,qa_applicable:false,usage_tokens:21600,quota_fraction:null,
+      project_name:'协作观察台',task_title:'实现看板全景与抽屉视图',summary:'正在推进三栏协作全景与抽屉概览页',
+      usage_today:{window_date:'2026-12-20',timezone:'Asia/Shanghai',requests:12,model:'claude-sonnet-4.5',input_tokens:18400,output_tokens:3200,cache_read_tokens:42000,cache_hit_rate:0.7,ttft_ms:420,speed_tps:68,quota_fraction:null},
+    },
+    {id:'worker-b',role:'Worker B',state:'blocked',needs_you:0,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'接口网关',task_title:'补齐网关重试指标采集',summary:'等待上游测试环境恢复'},
+    {id:'qa',role:'只读盲审 QA',state:'done',needs_you:0,sessions:0,qa_round:1,qa_applicable:true,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'完成回归核验与抽屉验收',summary:'首轮发现已反馈，复核通过'},
+    {id:'scout',role:'侦察与限额替补',state:'idle',needs_you:0,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,task_title:'当前无进行中任务'},
   ];
+
   return {
-    snapshot:{version:2,generated_at:iso(180),mode:'live',seats,nodes:[],edges:[],events,sources,links,unlinked:[{event_id:'w1-ev-conflict',reason:'绑定冲突'}]},
+    snapshot:{
+      version:5,
+      generated_at:iso(180),
+      mode:'live',
+      seats,
+      nodes:[],
+      edges:[],
+      events,
+      sources,
+      links,
+      unlinked:[{event_id:'rich-inf-1',reason:'缺少精确席位绑定'}],
+      next_cursor:'cur-rich-1',
+      has_more:true,
+      reset_required:false,
+    },
+    page2Event,
     t0,
     min,
   };
 }
 
-async function installOrcaBridge(page, snapshot){
-  await page.addInitScript(snap=>{
+function buildLegacyNoisySnapshot(){
+  const t0=Date.parse('2026-12-20T04:00:00.000Z');
+  const min=60_000;
+  const iso=offsetMin=>new Date(t0+offsetMin*min).toISOString();
+  const fakeSha='a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0';
+  const fakeUuid='123e4567-e89b-12d3-a456-426614174000';
+  const fakeWs='ws-9876543210ab';
+
+  const events=[
+    {
+      seq:1,
+      event_id:`legacy-${fakeUuid}`,
+      source:'orchestration',
+      source_instance:'src-legacy',
+      source_key:`source_key_${fakeSha}`,
+      type:'dispatch',
+      source_time:iso(0),
+      observed_at:iso(0),
+      entity_json:{project_id:fakeWs,bot_id:`bot-${fakeUuid}`,session_id:`sess-${fakeUuid}`,task_id:`task-${fakeSha}`},
+      payload_redacted:{state:'working',workspace_id:fakeWs,seq:1,source_key:fakeSha,source_version:'legacy-v1'},
+      evidence_type:'observed_snapshot',
+      confidence:'exact',
+      source_version:`source_version_${fakeSha}`,
+    },
+    {
+      seq:2,
+      event_id:`legacy-other-${fakeSha.slice(0,16)}`,
+      source:'orchestration',
+      source_instance:'src-legacy',
+      source_key:`sk-other-${fakeSha}`,
+      type:'state_observed',
+      source_time:iso(10),
+      observed_at:iso(10),
+      entity_json:{project_id:fakeWs,bot_id:`bot-${fakeUuid}`,session_id:`sess-${fakeUuid}`},
+      payload_redacted:{state:'working',note:`file:///Users/alice/secret.md seq=2 source_key=${fakeSha}`},
+      evidence_type:'observed_snapshot',
+      confidence:'exact',
+      source_version:'legacy-v1',
+    },
+  ];
+  const links=[
+    {link_id:'l-leg-1',from_type:'bot',from_id:`bot-${fakeUuid}`,to_type:'seat',to_id:'worker-a',relation:'binding',evidence_ref:events[0].event_id,confidence:'exact',valid_from:iso(-60),valid_to:null},
+  ];
+  const nodes=[
+    {id:`project:${fakeWs}`,label:`项目 ${fakeWs}`,kind:'project',project_id:fakeWs,x:0,y:0,event_id:events[0].event_id},
+    {id:`item:${fakeWs}:task:task-${fakeSha}`,label:`任务 task-${fakeSha}`,kind:'task',project_id:fakeWs,x:100,y:0,event_id:events[0].event_id},
+  ];
+  const seats=[
+    {id:'assistant',role:'主秘书',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+    {id:'coordinator',role:'协调者',state:'idle',needs_you:0,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+    {id:'worker-a',role:'Worker A',state:'working',needs_you:0,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+    {id:'worker-b',role:'Worker B',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+    {id:'qa',role:'只读盲审 QA',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:true,usage_tokens:null,quota_fraction:null},
+    {id:'scout',role:'侦察与限额替补',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+  ];
+  return {
+    snapshot:{
+      version:1,
+      generated_at:iso(20),
+      mode:'live',
+      seats,
+      nodes,
+      edges:[],
+      events,
+      sources:[{id:'src-legacy',last_success_at:iso(20),poll_ms:5000,state:'ok',message:'ok',stale:false}],
+      links,
+      unlinked:[],
+    },
+  };
+}
+
+async function installOrcaBridge(page, {snapshot, page2Event=null}){
+  await page.addInitScript(({snap, p2})=>{
+    const state={docGetCalls:0,pageCalls:[]};
+    window.__smokeState=state;
     window.orca={
+      document:{
+        get:async()=>{
+          state.docGetCalls+=1;
+          return {ok:true};
+        },
+        onDidChange:()=>({dispose:()=>{}}),
+      },
       plugin:{
-        request:async name=>{
+        request:async(name,input)=>{
           if(name==='snapshot.get')return snap;
+          if(name==='events.page'){
+            state.pageCalls.push(input);
+            return {
+              events:p2?[p2]:[],
+              next_cursor:null,
+              last_seq:p2?.seq??null,
+              has_more:false,
+              reset_required:false,
+            };
+          }
           if(name==='ui.heartbeat')return {ok:true};
           if(name==='cockpit.open')return {opened:false,reason:'预览桥接模式'};
           throw new Error('Unexpected IPC: '+name);
@@ -95,178 +240,294 @@ async function installOrcaBridge(page, snapshot){
         on:()=>({dispose:()=>{}}),
       },
     };
-  }, snapshot);
+  }, {snap:snapshot, p2:page2Event});
+}
+
+// --- 1. Production dist/ fixture isolation (must exist with >= 1 JS bundle) ---
+const distEditorHtml=resolve('dist/editor/index.html');
+const distAssetsDir=resolve('dist/assets');
+assert.ok(existsSync(distEditorHtml),'dist/editor/index.html must exist for production UI smoke checks');
+assert.ok(existsSync(distAssetsDir),'dist/assets must exist for production UI smoke checks');
+const distAssets=(await readdir(distAssetsDir)).filter(x=>x.endsWith('.js'));
+assert.ok(distAssets.length>=1,'dist/assets must contain at least 1 .js bundle');
+
+const fixtureMarkers=['fixture-v1','collector_stopped','worker-a · Worker A','fixture-stress-v1','SYNTHETIC-STRESS-PADDING'];
+for(const assetDir of ['dist/assets','dist-plugin/dist/assets']){
+  if(!existsSync(assetDir))continue;
+  const assets=(await readdir(assetDir)).filter(x=>x.endsWith('.js'));
+  assert.ok(assets.length>=1,`${assetDir} must contain at least 1 .js bundle`);
+  const production=(await Promise.all(assets.map(x=>readFile(join(assetDir,x),'utf8')))).join('\n');
+  for(const marker of fixtureMarkers){
+    assert.ok(!production.includes(marker),`production fixture leak in ${assetDir}: ${marker}`);
+  }
 }
 
 const mockSrv=await startStaticServer('dist-mock');
-const prodSrv=existsSync(resolve('dist/editor/index.html'))?await startStaticServer('dist'):mockSrv;
+const prodSrv=await startStaticServer('dist');
 let browser;
 try {
-  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
+  browser=await chromium.launch({
+    headless:true,
+    ...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),
+    args:['--no-sandbox'],
+  });
   const errors=[];
 
-  // --- Baseline 10 checks (?mock=1) ---
+  // --- 2. Mock surface sanity (?mock=1) ---
+  const mockPage=await browser.newPage({viewport:{width:1600,height:1000}});
+  mockPage.on('pageerror',e=>errors.push(e.message));
+  await mockPage.goto(`http://127.0.0.1:${mockSrv.port}/editor/index.html?mock=1`,{waitUntil:'networkidle'});
+  await mockPage.waitForSelector('[data-testid="panorama-canvas"]');
+  assert.equal(await mockPage.locator('[data-testid^="role-card-"]').count(),6);
+  assertZeroNoise(await mockPage.locator('.app').innerText(),'mock editor default surface');
+  await mockPage.close();
+
+  const mockSide=await browser.newPage({viewport:{width:340,height:900}});
+  mockSide.on('pageerror',e=>errors.push(e.message));
+  await mockSide.goto(`http://127.0.0.1:${mockSrv.port}/panel/index.html?mock=1`,{waitUntil:'networkidle'});
+  await mockSide.waitForSelector('[data-testid="summary-panel"]');
+  assert.equal(await mockSide.locator('[data-testid^="panel-seat-"]').count(),6);
+  await mockSide.getByTestId('panel-open-cockpit').click();
+  assert.match(await mockSide.locator('.panel-bottom').innerText(),/手动打开/);
+  await mockSide.close();
+
+  // --- 3. Rich redesigned cockpit checks (Panorama, Projects, Parallel badge, Zero-noise, Drawer, Timeline, Pagination, document.get 1x) ---
+  const {snapshot:richSnap,page2Event,t0,min}=buildRichSnapshot();
   const page=await browser.newPage({viewport:{width:1600,height:1000}});
   page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(`http://127.0.0.1:${mockSrv.port}/editor/index.html?mock=1`,{waitUntil:'networkidle'});
-  await page.waitForSelector('.react-flow__edge');
-  assert.equal(await page.locator('.rail .seat').count(),6);
-  assert.equal(await page.locator('.react-flow__node').count(),9);
-  assert.equal(await page.locator('.react-flow__edge').count(),5);
-  assert.ok(await page.getByText('需要你 1').isVisible());assert.ok(await page.getByText('QA 1/2').isVisible());
-  await page.getByLabel('搜索').fill('worker-a');assert.equal(await page.locator('.react-flow__node').count(),1);
-  await page.getByLabel('搜索').fill('');
-  await page.getByLabel('项目筛选').selectOption('A');assert.ok(await page.locator('.react-flow__node').count()<9);
-  await page.getByLabel('项目筛选').selectOption('');
-  await page.getByLabel('显示推断边').uncheck();assert.equal(await page.locator('.react-flow__edge').count(),4);
-  await page.getByLabel('显示推断边').check();assert.equal(await page.locator('.react-flow__edge').count(),5);
-  await page.getByRole('button',{name:'折叠项目 A'}).click();assert.ok(await page.locator('.react-flow__node').count()<9);await page.getByRole('button',{name:'展开项目 A'}).click();
-  const slider=page.getByLabel('回放时间');const minAttr=await slider.getAttribute('min');await slider.fill(minAttr);assert.ok(await page.getByText('历史拓扑').isVisible());
-  await page.waitForFunction(()=>document.querySelectorAll('.react-flow__node').length<9);
-  assert.ok(await page.locator('.react-flow__node').count()<9);
-  await page.getByRole('button',{name:'LIVE',exact:true}).click();
-  assert.ok(await page.getByLabel('采集缺口带').getByRole('button').isVisible());
-  await page.locator('.event').filter({hasText:'失败'}).click();assert.ok(await page.locator('.inspector').getByText('synthetic').isVisible());assert.ok(await page.locator('.inspector').getByText('e4',{exact:true}).isVisible());
-  await page.getByLabel('采集缺口带').getByRole('button').click();assert.ok(await page.locator('.inspector').getByText('unknown',{exact:true}).isVisible());
-  await page.close();
+  await installOrcaBridge(page,{snapshot:richSnap,page2Event});
+  await page.goto(`http://127.0.0.1:${prodSrv.port}/editor/index.html`,{waitUntil:'networkidle'});
+  await page.waitForSelector('[data-testid="panorama-canvas"]');
+  await page.waitForSelector('[data-testid="gap-band-rich-gap-long"]');
 
-  const side=await browser.newPage({viewport:{width:380,height:900}});
-  side.on('pageerror',e=>errors.push(e.message));
-  await side.goto(`http://127.0.0.1:${mockSrv.port}/panel/index.html?mock=1`,{waitUntil:'networkidle'});
-  assert.equal(await side.locator('.capsule').count(),6);await side.getByRole('button',{name:'打开主区指挥台'}).click();assert.ok(await side.getByText(/手动打开/).isVisible());
-  await side.close();
+  // 3a. window.orca.document.get() called strictly 1x on mount
+  const docGetCalls=await page.evaluate(()=>window.__smokeState.docGetCalls);
+  assert.equal(docGetCalls,1,`expected window.orca.document.get() called 1x on mount, got ${docGetCalls}`);
 
-  // --- Wave 1 Editor checks (proportional gap bands, [from, to) scrub, 4-stage evidence chain) ---
-  const {snapshot:w1Snap,t0,min}=buildWave1Snapshot();
-  const w1=await browser.newPage({viewport:{width:1600,height:1000}});
-  w1.on('pageerror',e=>errors.push(e.message));
-  await installOrcaBridge(w1,w1Snap);
-  await w1.goto(`http://127.0.0.1:${prodSrv.port}/editor/index.html`,{waitUntil:'networkidle'});
-  await w1.waitForSelector('[data-testid="gap-band-w1-gap-long"]');
+  // 3b. Horizontal 3-column Collaboration Panorama
+  const s1=page.getByTestId('panorama-stage-1');
+  const s2=page.getByTestId('panorama-stage-2');
+  const s3=page.getByTestId('panorama-stage-3');
+  assert.match(await s1.innerText(),/01\s+协调与决定/);
+  assert.match(await s2.innerText(),/02\s+并行推进/);
+  assert.match(await s3.innerText(),/03\s+审核与侦察/);
+  const b1=await s1.boundingBox();
+  const b2=await s2.boundingBox();
+  const b3=await s3.boundingBox();
+  assert.ok(b1&&b2&&b3&&b1.x<b2.x&&b2.x<b3.x,'panorama stages must render horizontally left-to-right');
+  assert.equal(await page.locator('[data-testid^="role-card-"]').count(),6);
 
-  // 1. Proportional gap band geometry & non-idle labeling
-  const track=w1.getByLabel('采集缺口带');
-  const retentionBand=w1.getByTestId('gap-band-w1-gap-retention');
-  const shortBand=w1.getByTestId('gap-band-w1-gap-short');
-  const longBand=w1.getByTestId('gap-band-w1-gap-long');
-  assert.equal(await retentionBand.getAttribute('data-gap-category'),'retention');
-  assert.equal(await shortBand.getAttribute('data-gap-category'),'collector');
-  assert.equal(await longBand.getAttribute('data-gap-category'),'collector');
-  assert.match(await longBand.innerText(),/数据缺失/);
-  assert.match((await longBand.getAttribute('title'))??'',/非空闲/);
+  // SVG connectors measured and rendered
+  await page.waitForFunction(()=>document.querySelectorAll('[data-testid="panorama-connectors"] path.hit').length>=2);
+  const connectorCount=await page.locator('[data-testid="panorama-connectors"] path.hit').count();
+  assert.ok(connectorCount>=2,`expected >=2 SVG connectors, got ${connectorCount}`);
 
-  const trackBox=await track.boundingBox();
-  const retBox=await retentionBand.boundingBox();
-  const shortBox=await shortBand.boundingBox();
-  const longBox=await longBand.boundingBox();
-  assert.ok(trackBox&&retBox&&shortBox&&longBox,'gap band bounding boxes must exist');
-  for(const box of [retBox,shortBox,longBox]){
-    assert.ok(box.x>=trackBox.x-1&&box.x+box.width<=trackBox.x+trackBox.width+1,'gap band must stay inside track bounds');
-  }
-  assert.ok(longBox.width>retBox.width&&retBox.width>shortBox.width,`expected long(${longBox.width}) > retention(${retBox.width}) > short(${shortBox.width})`);
-  // Domain spans [t0-30m, t0+180m] = 210m. retention starts at 0%, long starts at 60/210, width 120/210.
-  assert.ok(Math.abs((retBox.x-trackBox.x)/trackBox.width)<0.02,'retention_trim gap before earliest event must align at left edge');
-  assert.ok(Math.abs((longBox.x-trackBox.x)/trackBox.width-60/210)<0.03,'long gap left offset must match proportion');
-  assert.ok(Math.abs(longBox.width/trackBox.width-120/210)<0.03,'long gap width must match proportion');
+  // Right aside: 需要你 + 最近交接
+  const asideNeeds=await page.getByTestId('aside-needs-you').innerText();
+  assert.match(asideNeeds,/需要你/);
+  assert.match(asideNeeds,/确认发布范围与验收口径/);
+  const asideHandoff=await page.getByTestId('aside-recent-handoffs').innerText();
+  assert.match(asideHandoff,/最近交接/);
+  assert.match(asideHandoff,/交接已回复|QA 反馈/);
 
-  // 2. Scrub into [from, to) retains gap evidence in Inspector
-  const midLongMs=t0+90*min; // strictly inside [t0+30m, t0+150m)
-  const w1Slider=w1.getByLabel('回放时间');
-  await w1Slider.fill(String(midLongMs));
-  await w1.waitForSelector('.gap-now-pill');
-  assert.match(await w1.locator('.gap-now-pill').innerText(),/当前时刻处于采集缺口，状态可能不完整/);
-  const inspTextLong=await w1.locator('.inspector').innerText();
-  assert.match(inspTextLong,/当前时刻处于采集缺口，状态可能不完整/);
-  assert.match(inspTextLong,/采集离线缺口/);
-  assert.match(inspTextLong,/数据缺失（非空闲）/);
-  assert.match(inspTextLong,/历史回放时刻来源健康不可重建/);
+  // 3c. Default Surface Zero-Noise Iron Law (rich snapshot)
+  assertZeroNoise(await page.locator('.app').innerText(),'rich editor default surface');
+  assert.equal(await page.locator('[data-milestone-kind="other"]').count(),0,'other events must never render on milestone timeline');
+  assert.equal(await page.locator('[data-milestone-kind="gap"]').count(),0,'gap events must not render as milestone buttons');
 
-  const midRetMs=t0-15*min; // strictly inside [t0-30m, t0)
-  await w1Slider.fill(String(midRetMs));
-  await w1.waitForFunction(()=>document.querySelector('.inspector')?.textContent?.includes('保留裁剪缺口'));
-  assert.match(await w1.locator('.inspector').innerText(),/seq 1\.\.250/);
+  // 3d. Clickable 并行 N 项 badge -> expand list -> jump to filtered projects view
+  const parallelBadge=page.getByTestId('parallel-badge-worker-a');
+  assert.match(await parallelBadge.innerText(),/并行 2 项/);
+  await parallelBadge.click();
+  await page.waitForSelector('[data-testid="parallel-list-worker-a"]');
+  const pListText=await page.getByTestId('parallel-list-worker-a').innerText();
+  assert.match(pListText,/协作观察台/);
+  assert.match(pListText,/接口网关/);
+  await page.getByTestId('parallel-jump-worker-a').click();
+  await page.waitForSelector('[data-testid="projects-canvas"]');
+  assert.equal(await page.locator('[data-testid^="project-card-"]').count(),2);
+  assertZeroNoise(await page.locator('.app').innerText(),'projects view default surface');
+  await page.getByTestId('project-filter-clear').click();
+  await page.getByTestId('view-tab-panorama').click();
+  await page.waitForSelector('[data-testid="panorama-canvas"]');
 
-  // 3. 4-stage Inspector association evidence chain
-  await w1.getByRole('button',{name:'LIVE',exact:true}).click();
-  await w1.locator('.event').filter({hasText:'派发'}).first().click();
-  const chain=w1.locator('.evidence-chain');
-  assert.ok(await chain.isVisible());
-  const chainText=await chain.innerText();
+  // 3e. Slide-over Detail Drawer: default 概览 tab (real usage_today, no fabricated quota) vs 技术证据 tab
+  await page.getByTestId('role-open-worker-a').click();
+  const drawer=page.getByTestId('detail-drawer');
+  await page.waitForSelector('[data-testid="detail-drawer"][open]');
+  assert.equal(await page.getByTestId('drawer-tab-overview').getAttribute('aria-selected'),'true');
+  assert.ok(await page.getByTestId('drawer-panel-overview').isVisible());
+  assert.ok(await page.getByTestId('drawer-panel-evidence').isHidden());
+  const telemetryText=await page.getByTestId('drawer-telemetry').innerText();
+  assert.match(telemetryText,/claude-sonnet-4\.5/);
+  assert.match(telemetryText,/18,400/);
+  assert.match(telemetryText,/3,200/);
+  assert.match(telemetryText,/70%/);
+  assert.match(telemetryText,/68 tok\/s/);
+  assert.ok(!telemetryText.includes('额度占比'),'quota_fraction=null must never fabricate quota in overview');
+
+  // Switch to 技术证据 tab
+  await page.getByTestId('drawer-tab-evidence').click();
+  assert.ok(await page.getByTestId('drawer-panel-evidence').isVisible());
+  const evText=await page.getByTestId('drawer-panel-evidence').innerText();
+  assert.match(evText,/序号 seq/);
+  assert.match(evText,/source_key/);
+  assert.match(evText,/未提供（不估算额度）/);
+  const chainText=await page.getByTestId('drawer-evidence-chain').innerText();
   assert.match(chainText,/1\. 来源/);
   assert.match(chainText,/2\. 绑定/);
   assert.match(chainText,/3\. 置信度/);
   assert.match(chainText,/4\. 冲突与未关联原因/);
-  assert.match(chainText,/seat:worker-a/);
   assert.match(chainText,/已排除（共享凭据）/);
-  assert.ok((await chain.locator('.link-item').count())>=3,'expected multi-hop + rejected account link items');
-  // Jump to binding evidence event via link button
-  await chain.getByRole('button',{name:'证据 #w1-bind-1'}).first().click();
-  assert.match(await w1.locator('.inspector').innerText(),/#w1-bind-1/);
+  await page.getByTestId('drawer-close').click();
+  await page.waitForSelector('[data-testid="detail-drawer"]:not([open])',{state:'attached'});
 
-  // Conflict event surfaces stage 4 conflict headline (return to LIVE after event-list click set replayAt=t0+5m)
-  await w1.getByRole('button',{name:'LIVE',exact:true}).click();
-  await w1.getByRole('button',{name:/^未关联 \d+$/}).click();
-  await w1.locator('.unlinked button').filter({hasText:'w1-ev-conflict'}).click();
-  const conflictText=await w1.locator('.evidence-chain').innerText();
+  // 3f. Bottom Milestone Timeline: proportional striped gap bands & narrow <13% inline-label suppression
+  const track=page.getByTestId('timeline-gap-track');
+  const retBand=page.getByTestId('gap-band-rich-gap-ret');
+  const shortBand=page.getByTestId('gap-band-rich-gap-short');
+  const longBand=page.getByTestId('gap-band-rich-gap-long');
+  const trackBox=await track.boundingBox();
+  const retBox=await retBand.boundingBox();
+  const shortBox=await shortBand.boundingBox();
+  const longBox=await longBand.boundingBox();
+  assert.ok(trackBox&&retBox&&shortBox&&longBox,'gap band bounding boxes must exist');
+  for(const box of [retBox,shortBox,longBox]){
+    assert.ok(box.x>=trackBox.x-1&&box.x+box.width<=trackBox.x+trackBox.width+1,'gap band must stay within track bounds');
+  }
+  assert.ok(longBox.width>retBox.width&&retBox.width>shortBox.width,`expected long(${longBox.width}) > retention(${retBox.width}) > short(${shortBox.width})`);
+  const shortPct=Number(await shortBand.getAttribute('data-width-pct'));
+  const longPct=Number(await longBand.getAttribute('data-width-pct'));
+  assert.ok(shortPct<13,`expected short gap widthPct < 13, got ${shortPct}`);
+  assert.ok(longPct>=13,`expected long gap widthPct >= 13, got ${longPct}`);
+  assert.equal((await shortBand.innerText()).trim(),'','narrow gap (<13%) must hide inline label');
+  assert.match(await longBand.innerText(),/覆盖不完整 · 非空闲/);
+  assert.ok(Math.abs((retBox.x-trackBox.x)/trackBox.width)<0.02,'retention gap must align at left edge');
+  assert.ok(Math.abs((longBox.x-trackBox.x)/trackBox.width-60/210)<0.03,'long gap left offset must match proportion');
+  assert.ok(Math.abs(longBox.width/trackBox.width-120/210)<0.03,'long gap width must match proportion');
+
+  // 3g. Scrub into gap, playback toggle, step, LIVE
+  const slider=page.getByTestId('timeline-slider');
+  await slider.fill(String(t0+90*min));
+  await page.waitForFunction(()=>document.querySelector('[data-testid="cockpit-live-indicator"]')?.textContent?.includes('覆盖不足'));
+  await longBand.click();
+  await page.waitForSelector('[data-testid="detail-drawer"][open]');
+  await page.getByTestId('drawer-tab-evidence').click();
+  const gapEvText=await page.getByTestId('drawer-panel-evidence').innerText();
+  assert.match(gapEvText,/缺口区间/);
+  assert.match(gapEvText,/collector_unobserved/);
+  await page.getByTestId('drawer-close').click();
+
+  await page.getByTestId('timeline-step-back').click();
+  await page.getByTestId('timeline-play').click();
+  assert.equal(await page.getByTestId('timeline-play').getAttribute('aria-label'),'暂停回放');
+  await page.getByTestId('timeline-play').click();
+  assert.equal(await page.getByTestId('timeline-play').getAttribute('aria-label'),'播放回放');
+  await page.getByTestId('timeline-live').click();
+  await page.waitForFunction(()=>document.querySelector('[data-testid="cockpit-live-indicator"]')?.textContent?.includes('实时视角'));
+
+  // 3h. events.page pagination
+  await page.getByTestId('events-load-more').click();
+  await page.waitForSelector('[data-testid="milestone-rich-page2-ev"]');
+  const pageCalls=await page.evaluate(()=>window.__smokeState.pageCalls);
+  assert.equal(pageCalls.length,1,'expected 1 events.page IPC call');
+  assert.ok(!('cursor' in pageCalls[0] && 'after_seq' in pageCalls[0]),'events.page must never send cursor and after_seq together');
+  assertZeroNoise(await page.locator('.app').innerText(),'rich editor surface after pagination');
+  await page.close();
+
+  // --- 4. Conflict evidence chain & unlinked jump ---
+  const cfPage=await browser.newPage({viewport:{width:1600,height:1000}});
+  cfPage.on('pageerror',e=>errors.push(e.message));
+  const cfT0=Date.parse('2026-12-20T03:00:00.000Z');
+  const cfIso=m=>new Date(cfT0+m*60_000).toISOString();
+  const cfSnap={
+    version:1,
+    generated_at:cfIso(10),
+    mode:'live',
+    seats:[
+      {id:'assistant',role:'主秘书',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+      {id:'coordinator',role:'协调者',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+      {id:'worker-a',role:'Worker A',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+      {id:'worker-b',role:'Worker B',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+      {id:'qa',role:'只读盲审 QA',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:true,usage_tokens:null,quota_fraction:null},
+      {id:'scout',role:'侦察与限额替补',state:'unknown',needs_you:null,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+    ],
+    nodes:[],
+    edges:[],
+    events:[{
+      seq:1,event_id:'cf-ev-1',source:'orchestration',source_instance:'src-cf',source_key:'cf-1',type:'dispatch',
+      source_time:cfIso(0),observed_at:cfIso(0),entity_json:{project_id:'proj-cf',session_id:'s-conflict'},
+      payload_redacted:{state:'blocked'},evidence_type:'observed_snapshot',confidence:'exact',source_version:'v1',
+      event_kind:'blocked',event_label:'任务受阻',task_title:'绑定冲突示例任务',summary:'同一会话关联多个席位',project_name:'协作观察台',
+    }],
+    sources:[{id:'src-cf',last_success_at:cfIso(10),poll_ms:2000,state:'ok',message:'正常',stale:false}],
+    links:[
+      {link_id:'l-cf-a',from_type:'session',from_id:'s-conflict',to_type:'seat',to_id:'worker-a',relation:'binding',evidence_ref:'cf-ev-1',confidence:'exact',valid_from:cfIso(-60),valid_to:null},
+      {link_id:'l-cf-b',from_type:'session',from_id:'s-conflict',to_type:'seat',to_id:'worker-b',relation:'binding',evidence_ref:'cf-ev-1',confidence:'exact',valid_from:cfIso(-60),valid_to:null},
+    ],
+    unlinked:[{event_id:'cf-ev-1',reason:'绑定冲突'}],
+  };
+  await installOrcaBridge(cfPage,{snapshot:cfSnap});
+  await cfPage.goto(`http://127.0.0.1:${prodSrv.port}/editor/index.html`,{waitUntil:'networkidle'});
+  await cfPage.waitForSelector('[data-testid="aside-recent-handoffs"]');
+  await cfPage.getByRole('button',{name:/未归属记录 1 条/}).click();
+  await cfPage.waitForSelector('[data-testid="detail-drawer"][open]');
+  assert.equal(await cfPage.getByTestId('drawer-tab-evidence').getAttribute('aria-selected'),'true');
+  const conflictText=await cfPage.getByTestId('drawer-evidence-chain').innerText();
   assert.match(conflictText,/绑定冲突/);
   assert.match(conflictText,/worker-a/);
   assert.match(conflictText,/worker-b/);
-  await w1.close();
+  await cfPage.close();
 
-  // --- Wave 1 Narrow Sidebar panel/ checks (260px & 380px zero overflow + severity order) ---
-  for(const width of [260,380]){
-    const p=await browser.newPage({viewport:{width,height:900}});
-    p.on('pageerror',e=>errors.push(e.message));
-    await installOrcaBridge(p,w1Snap);
-    await p.goto(`http://127.0.0.1:${prodSrv.port}/panel/index.html`,{waitUntil:'networkidle'});
-    await p.waitForSelector('.panel-health');
-    assert.equal(await p.locator('.capsule').count(),6);
-    assert.ok(await p.locator('.panel-gap-pill').isVisible());
-    assert.match(await p.locator('.health-title').innerText(),/来源异常 2/);
+  // --- 5. Legacy noisy snapshot Default Surface Zero-Noise Iron Law ---
+  const legacy=await browser.newPage({viewport:{width:1600,height:1000}});
+  legacy.on('pageerror',e=>errors.push(e.message));
+  await installOrcaBridge(legacy,{snapshot:buildLegacyNoisySnapshot().snapshot});
+  await legacy.goto(`http://127.0.0.1:${prodSrv.port}/editor/index.html`,{waitUntil:'networkidle'});
+  await legacy.waitForSelector('[data-testid="panorama-canvas"]');
+  assertZeroNoise(await legacy.locator('.app').innerText(),'legacy noisy snapshot default surface');
+  assert.equal(await legacy.locator('[data-milestone-kind="other"]').count(),0);
+  await legacy.getByTestId('view-tab-projects').click();
+  await legacy.waitForSelector('[data-testid="projects-canvas"]');
+  assertZeroNoise(await legacy.locator('.app').innerText(),'legacy noisy snapshot projects view');
+  await legacy.close();
 
-    const overflow=await p.evaluate(()=>({
+  // --- 5. Sidebar summary panel at 200px, 340px, 380px ---
+  for(const width of [200,340,380]){
+    const side=await browser.newPage({viewport:{width,height:900}});
+    side.on('pageerror',e=>errors.push(e.message));
+    await installOrcaBridge(side,{snapshot:richSnap});
+    await side.goto(`http://127.0.0.1:${prodSrv.port}/panel/index.html`,{waitUntil:'networkidle'});
+    await side.waitForSelector('[data-testid="summary-panel"]');
+
+    const overflow=await side.evaluate(()=>({
       docScroll:document.documentElement.scrollWidth,
       docClient:document.documentElement.clientWidth,
-      panelScroll:document.querySelector('.panel')?.scrollWidth??0,
-      panelClient:document.querySelector('.panel')?.clientWidth??0,
+      panelScroll:document.querySelector('[data-testid="summary-panel"]')?.scrollWidth??0,
+      panelClient:document.querySelector('[data-testid="summary-panel"]')?.clientWidth??0,
     }));
     assert.ok(overflow.docScroll<=overflow.docClient,`doc overflow at ${width}px: ${JSON.stringify(overflow)}`);
     assert.ok(overflow.panelScroll<=overflow.panelClient,`panel overflow at ${width}px: ${JSON.stringify(overflow)}`);
 
-    const rows=await p.locator('.health-row').evaluateAll(els=>els.map(el=>({
-      severity:el.getAttribute('data-severity'),
-      id:el.querySelector('.health-source-id')?.textContent??'',
-      right:el.getBoundingClientRect().right,
-    })));
-    assert.deepEqual(rows.map(r=>r.severity),['sev-critical','sev-warning','sev-stale','sev-stale','sev-muted']);
-    assert.equal(rows[0].id,'src-incompatible');
-    assert.equal(rows[1].id,'src-degraded');
-    assert.deepEqual(rows.slice(2,4).map(r=>r.id).sort(),['src-stale','src-unknown']);
-    assert.equal(rows[4].id,'src-disabled');
-    assert.ok(!rows.some(r=>r.id==='src-ok'),'healthy ok source must not appear in alert list');
-    for(const r of rows){
-      assert.ok(r.right<=width+1,`health row clips past ${width}px: ${r.id}=${r.right}`);
+    assert.match(await side.getByTestId('panel-needs-you').innerText(),/需要你/);
+    assert.equal(await side.locator('[data-testid^="panel-seat-"]').count(),6);
+    const seatRights=await side.locator('[data-testid^="panel-seat-"]').evaluateAll(els=>els.map(el=>el.getBoundingClientRect().right));
+    for(const r of seatRights){
+      assert.ok(r<=width+1,`panel seat clips past ${width}px: ${r}`);
     }
-    const capsuleRights=await p.locator('.capsule').evaluateAll(els=>els.map(el=>el.getBoundingClientRect().right));
-    for(const right of capsuleRights){
-      assert.ok(right<=width+1,`capsule clips past ${width}px: ${right}`);
+    assertZeroNoise(await side.getByTestId('summary-panel').innerText(),`summary panel at ${width}px`);
+
+    if(width===340){
+      await side.getByTestId('panel-open-cockpit').click();
+      assert.match(await side.locator('.panel-bottom').innerText(),/预览桥接模式/);
     }
-    await p.close();
+    await side.close();
   }
 
   assert.deepEqual(errors,[]);
-
-  // --- Production fixture isolation checks ---
-  const fixtureMarkers=['fixture-v1','collector_stopped','worker-a · Worker A','fixture-stress-v1','SYNTHETIC-STRESS-PADDING'];
-  for(const assetDir of ['dist/assets','dist-plugin/dist/assets']){
-    if(!existsSync(assetDir))continue;
-    const assets=await readdir(assetDir);
-    const production=(await Promise.all(assets.filter(x=>x.endsWith('.js')).map(x=>readFile(join(assetDir,x),'utf8')))).join('\n');
-    for(const marker of fixtureMarkers) assert.ok(!production.includes(marker),`production fixture leak in ${assetDir}: ${marker}`);
-  }
-  console.log('PASS: 17 browser checks: baseline (10) + Wave 1 proportional gap bands, [from,to) scrub evidence, 4-stage evidence chain, narrow panel 260/380 zero overflow & severity order, production fixture isolation.');
+  console.log('PASS: 28 browser checks: prod dist fixture isolation, mock sanity (2), document.get 1x, 3-col panorama & SVG connectors, parallel badge & projects toggle, zero-noise law (rich + legacy noisy), drawer overview/evidence/conflict, proportional gap bands (<13% hides inline label), scrub/playback/LIVE, events.page pagination, sidebar panel 200/340/380 zero overflow.');
 } finally {
   await browser?.close();
   await new Promise(done=>mockSrv.server.close(done));
-  if(prodSrv!==mockSrv)await new Promise(done=>prodSrv.server.close(done));
+  await new Promise(done=>prodSrv.server.close(done));
 }
