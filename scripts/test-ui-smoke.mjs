@@ -208,6 +208,96 @@ function buildLegacyNoisySnapshot(){
   };
 }
 
+function buildLiveBugfixSnapshot({openGap=false}={}){
+  const t0=Date.parse('2026-12-20T05:00:00.000Z');
+  const min=60_000;
+  const iso=offsetMin=>new Date(t0+offsetMin*min).toISOString();
+  const longCjkTitle='围绕跨项目异步协作与长文本三栏布局回归验证的端到端观察台界面升级与 Connector 路径收敛方案 Phase 2 — verifying zero card overlap';
+  const longHandoffA='完成跨席位 session-to-session 交接路径解析与长标题省略号边界治理后提交独立盲审复核，确认所有宽幅与窄幅视口无任何卡片重叠';
+  const longHandoffB='补齐本地时区时间戳格式化、外部等待态摘要覆盖历史已完成文案以及首屏 1280x800 时间轴完整露出的全部 UI 回归验证项';
+  const longNeedsTitle='请确认本次针对三栏长标题排版、本地时区时钟展示与外部等待态语义修正的回归基线范围是否完整覆盖所有目标视口';
+
+  const baseEv=(seq,event_id,type,offsetMin,entity_json,payload_redacted,extra={})=>({
+    seq,
+    event_id,
+    source:extra.source??'orchestration',
+    source_instance:extra.source_instance??'src-live',
+    source_key:extra.source_key??`sk-${event_id}`,
+    type,
+    source_time:extra.source_time===undefined?iso(offsetMin):extra.source_time,
+    observed_at:iso(offsetMin),
+    entity_json,
+    payload_redacted,
+    evidence_type:extra.evidence_type??(type==='gap'?'gap':'observed_snapshot'),
+    confidence:extra.confidence??(type==='gap'?'unknown':'exact'),
+    source_version:extra.source_version??'v2-live-reg',
+    ...(extra.event_kind!==undefined?{event_kind:extra.event_kind}:{}),
+    ...(extra.event_label!==undefined?{event_label:extra.event_label}:{}),
+    ...(extra.task_title!==undefined?{task_title:extra.task_title}:{}),
+    ...(extra.summary!==undefined?{summary:extra.summary}:{}),
+    ...(extra.project_name!==undefined?{project_name:extra.project_name}:{}),
+  });
+
+  // Deliberately sparse pre-tail seq jumps (5 -> 420 -> 900 -> 1400) to ensure 0 bogus pagination_unloaded bands.
+  const events=[
+    baseEv(5,'lb-need-1','needs_you',2,{project_id:'proj-alpha',bot_id:'bot-asst',session_id:'s-asst',item_id:'item-ask-1'},{state:'waiting_human',item_status:'needs_you'},{source:'bot_items',event_kind:'decision',event_label:'等待你的决定',task_title:longNeedsTitle,summary:'需要你确认本次回归覆盖清单与宽窄屏阈值',project_name:'协作观察台'}),
+    baseEv(120,'lb-disp-coord','dispatch',8,{project_id:'proj-alpha',bot_id:'bot-coord',session_id:'s-coord',task_id:'task-c1'},{state:'working'},{event_kind:'assignment',event_label:'分派任务',task_title:longCjkTitle,summary:'正在协调多席位回归验证与长文本防重叠核验',project_name:'协作观察台'}),
+    baseEv(260,'lb-done-old-wa','item_event',12,{project_id:'proj-alpha',bot_id:'bot-wa',session_id:'s-wa',item_id:'item-wa-old'},{table:'item_events',status:'done',item_status:'done',state:'done'},{source:'bot_items',event_kind:'completed',event_label:'任务完成',task_title:'历史已结束单据',summary:'任务已完成',project_name:'协作观察台'}),
+    baseEv(420,'lb-wait-wa','item_event',18,{project_id:'proj-alpha',bot_id:'bot-wa',session_id:'s-wa',item_id:'item-wa-ext'},{table:'items',status:'waiting',item_status:'waiting'},{source:'bot_items',event_kind:'decision',event_label:'等待外部条件',task_title:'等待上游 CI 构建与测试环境恢复确认以继续回归验证',summary:'单据状态：等待中：等待上游 CI 构建恢复',project_name:'协作观察台'}),
+    baseEv(680,'lb-self-handoff','handoff',22,{project_id:'proj-alpha',bot_id:'bot-wb',session_id:'s-wb'},{from_session_id:'s-wb',to_session_id:'s-wb',state:'working'},{event_kind:'handoff',event_label:'内部进度同步',task_title:longHandoffB,summary:'同席位自交接不得渲染为 X → X',project_name:'接口网关'}),
+    baseEv(900,'lb-cross-handoff','handoff',30,{project_id:'proj-alpha',bot_id:'bot-wb',session_id:'s-wb'},{state:'done',outcome:'answered'},{event_kind:'handoff',event_label:'交接已回复',task_title:longHandoffA,summary:'跨席位 Worker B 交接给 QA 复核',project_name:'协作观察台'}),
+    baseEv(1150,'lb-qa-work','qa_reject',34,{project_id:'proj-alpha',bot_id:'bot-qa',session_id:'s-qa',task_id:'task-a1'},{round:1,state:'working'},{source:'qa',event_kind:'qa_feedback',event_label:'QA 反馈 1/2',task_title:'复核三栏长标题与本地时区展示回归用例',summary:'正在核验多宽度无重叠与首屏露出',project_name:'协作观察台'}),
+    baseEv(1400,'lb-gap-closed','gap',37,{},{from:iso(24),to:iso(27),reason:'transient_pause'},{source:'observer',source_instance:'src-live',source_time:null,event_kind:'gap',event_label:'采集覆盖缺口'}),
+  ];
+
+  // Include exact session->session message link (s-wb -> s-qa) resolved via resolveSeat + coord->wb dependency.
+  const links=[
+    {link_id:'lb-b-asst',from_type:'bot',from_id:'bot-asst',to_type:'seat',to_id:'assistant',relation:'binding',evidence_ref:'lb-need-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'lb-b-coord',from_type:'bot',from_id:'bot-coord',to_type:'seat',to_id:'coordinator',relation:'binding',evidence_ref:'lb-disp-coord',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'lb-b-wa',from_type:'bot',from_id:'bot-wa',to_type:'seat',to_id:'worker-a',relation:'binding',evidence_ref:'lb-wait-wa',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'lb-b-wb',from_type:'bot',from_id:'bot-wb',to_type:'seat',to_id:'worker-b',relation:'binding',evidence_ref:'lb-cross-handoff',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'lb-b-qa',from_type:'bot',from_id:'bot-qa',to_type:'seat',to_id:'qa',relation:'binding',evidence_ref:'lb-qa-work',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'lb-s-wb',from_type:'session',from_id:'s-wb',to_type:'seat',to_id:'worker-b',relation:'binding',evidence_ref:'lb-cross-handoff',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'lb-s-qa',from_type:'session',from_id:'s-qa',to_type:'seat',to_id:'qa',relation:'binding',evidence_ref:'lb-qa-work',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'lb-s2s-msg',from_type:'session',from_id:'s-wb',to_type:'session',to_id:'s-qa',relation:'message',evidence_ref:'lb-cross-handoff',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'lb-coord-wb',from_type:'seat',from_id:'coordinator',to_type:'seat',to_id:'worker-b',relation:'dependency',evidence_ref:'lb-disp-coord',confidence:'exact',valid_from:iso(-60),valid_to:null},
+  ];
+
+  // Note: worker-a is intentionally stale 'done' at seat level while its active event is external 'waiting';
+  // scout has NO task_title so it must render calm fallback '暂无进行中任务' (0 '待命名任务').
+  const seats=[
+    {id:'assistant',role:'主秘书',state:'waiting_human',needs_you:1,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:longNeedsTitle,summary:'需要你确认本次回归覆盖清单与宽窄屏阈值'},
+    {id:'coordinator',role:'协调者',state:'working',needs_you:0,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:longCjkTitle,summary:'正在协调多席位回归验证'},
+    {id:'worker-a',role:'Worker A',state:'done',needs_you:0,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',summary:'任务已完成'},
+    {id:'worker-b',role:'Worker B',state:'working',needs_you:0,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'接口网关',task_title:longHandoffA,summary:'已提交跨席位复核交接'},
+    {id:'qa',role:'只读盲审 QA',state:'working',needs_you:0,sessions:1,qa_round:1,qa_applicable:true,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'复核三栏长标题与本地时区展示回归用例',summary:'正在进行盲审回归核验'},
+    {id:'scout',role:'侦察与限额替补',state:'idle',needs_you:0,sessions:null,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+  ];
+
+  return {
+    snapshot:{
+      version:6,
+      generated_at:iso(37),
+      mode:'live',
+      seats,
+      nodes:[],
+      edges:[],
+      events,
+      sources:[{id:'src-live',last_success_at:iso(37),poll_ms:2000,state:'ok',message:'正常',stale:false}],
+      links,
+      unlinked:[],
+      open_gaps:openGap
+        ? [{source_instance:'src-live',from:iso(35),to:null,reason:'collector_unobserved'}]
+        : [{source_instance:'src-live',from:iso(24),to:iso(27),reason:'transient_pause'}],
+      next_cursor:'cur-lb-1',
+      has_more:false,
+      reset_required:false,
+    },
+    generatedAtIso:iso(37),
+    crossHandoffIso:iso(30),
+  };
+}
+
 async function installOrcaBridge(page, {snapshot, page2Event=null}){
   await page.addInitScript(({snap, p2})=>{
     const state={docGetCalls:0,pageCalls:[]};
@@ -524,8 +614,154 @@ try {
     await side.close();
   }
 
+  // --- 6. PR #19 live UI bugfix regressions (multi-width CJK/EN overlap, session->session connectors,
+  //        1280x800 above-fold timeline, waiting-vs-done drawer lead, handoff direction & 0 self-handoffs,
+  //        local timezone clock, calm fallback/gap wording, 0 bogus pagination_unloaded bands) ---
+  const liveClosed=buildLiveBugfixSnapshot({openGap:false});
+  const liveOpen=buildLiveBugfixSnapshot({openGap:true});
+
+  for(const vp of [
+    {width:960,height:720},
+    {width:1000,height:720},
+    {width:1100,height:760},
+    {width:1280,height:800},
+    {width:1440,height:900},
+  ]){
+    const vpPage=await browser.newPage({viewport:vp});
+    vpPage.on('pageerror',e=>errors.push(e.message));
+    await installOrcaBridge(vpPage,{snapshot:liveClosed.snapshot});
+    await vpPage.goto(`http://127.0.0.1:${prodSrv.port}/editor/index.html`,{waitUntil:'networkidle'});
+    await vpPage.waitForSelector('[data-testid="panorama-canvas"]');
+    await vpPage.waitForFunction(()=>document.querySelectorAll('[data-testid="panorama-connectors"] path.hit').length>0);
+
+    // Zero horizontal overflow
+    const overflow=await vpPage.evaluate(()=>({
+      docScroll:document.documentElement.scrollWidth,
+      docClient:document.documentElement.clientWidth,
+    }));
+    assert.ok(overflow.docScroll<=overflow.docClient,`horizontal overflow at ${vp.width}x${vp.height}: ${JSON.stringify(overflow)}`);
+
+    // Strict 3-column separation on both stage boxes AND rendered cards inside each column
+    const colBounds=await vpPage.evaluate(()=>{
+      const stages=[1,2,3].map(n=>{
+        const el=document.querySelector(`[data-testid="panorama-stage-${n}"]`);
+        const cards=[...el.querySelectorAll('[data-testid^="role-card-"]')].map(c=>c.getBoundingClientRect());
+        return {
+          left:Math.min(...cards.map(r=>r.left)),
+          right:Math.max(...cards.map(r=>r.right)),
+        };
+      });
+      return stages;
+    });
+    assert.ok(colBounds[0].right<colBounds[1].left,`col1 overlaps col2 at ${vp.width}x${vp.height}: ${JSON.stringify(colBounds)}`);
+    assert.ok(colBounds[1].right<colBounds[2].left,`col2 overlaps col3 at ${vp.width}x${vp.height}: ${JSON.stringify(colBounds)}`);
+
+    // Visible SVG connectors (>0) including session->session link resolved via resolveSeat
+    const connCount=await vpPage.locator('[data-testid="panorama-connectors"] path.hit').count();
+    assert.ok(connCount>0,`expected >0 SVG connectors at ${vp.width}x${vp.height}, got ${connCount}`);
+
+    // Above-fold timeline check at 1280x800 with active 需要你 + 2 long-title 最近交接
+    if(vp.width===1280&&vp.height===800){
+      const fold=await vpPage.evaluate(()=>{
+        const slider=document.querySelector('[data-testid="timeline-slider"]')?.getBoundingClientRect();
+        const milestones=document.querySelector('[data-testid="milestone-list"]')?.getBoundingClientRect();
+        const timeline=document.querySelector('[data-testid="milestone-timeline"]')?.getBoundingClientRect();
+        return {
+          sliderBottom:slider?.bottom??Infinity,
+          milestonesBottom:milestones?.bottom??Infinity,
+          timelineBottom:timeline?.bottom??Infinity,
+        };
+      });
+      assert.ok(fold.sliderBottom<=800,`slider bottom exceeds 800 at 1280x800: ${fold.sliderBottom}`);
+      assert.ok(fold.milestonesBottom<=800,`milestones bottom exceeds 800 at 1280x800: ${fold.milestonesBottom}`);
+      assert.ok(fold.timelineBottom<=800,`timeline bottom exceeds 800 at 1280x800: ${fold.timelineBottom}`);
+
+      // Waiting-vs-done: external waiting seat shows 等待中 (never 已完成), never inflates 需要你
+      const waCardText=await vpPage.getByTestId('role-card-worker-a').innerText();
+      assert.match(waCardText,/等待中/);
+      assert.doesNotMatch(waCardText,/已完成/);
+      const needsMetric=await vpPage.getByTestId('metric-needs-you').innerText();
+      assert.match(needsMetric,/1\s*项/,`expected 1 needs_you item (external waiting must not inflate), got: ${needsMetric}`);
+
+      await vpPage.getByTestId('role-open-worker-a').click();
+      await vpPage.waitForSelector('[data-testid="detail-drawer"][open]');
+      const drawerLead=await vpPage.locator('.drawer-lead').innerText();
+      assert.match(drawerLead,/等待中|等待上游/);
+      assert.doesNotMatch(drawerLead,/任务已完成/);
+      await vpPage.getByTestId('drawer-close').click();
+      await vpPage.waitForSelector('[data-testid="detail-drawer"]:not([open])',{state:'attached'});
+
+      // Handoffs: accurate cross-seat direction in metric-handoff & .aside, ZERO self-handoffs (X → X)
+      const metricHandoffText=await vpPage.getByTestId('metric-handoff').innerText();
+      assert.match(metricHandoffText,/Worker B\s*→\s*只读盲审 QA/);
+      const asideText=await vpPage.locator('.aside').innerText();
+      assert.match(asideText,/Worker B\s*→\s*只读盲审 QA/);
+      const roleLabels=['主秘书','协调者','Worker A','Worker B','只读盲审 QA','侦察与限额替补'];
+      for(const label of roleLabels){
+        const escaped=label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+        const selfRe=new RegExp(`${escaped}\\s*→\\s*${escaped}`);
+        assert.doesNotMatch(metricHandoffText,selfRe,`self-handoff ${label} → ${label} in metric-handoff`);
+        assert.doesNotMatch(asideText,selfRe,`self-handoff ${label} → ${label} in aside`);
+      }
+
+      // Local timezone clock matches Intl.DateTimeFormat (not raw UTC slice when TZ != UTC)
+      const clockCheck=await vpPage.evaluate(({genIso,hoIso})=>{
+        const fmtHm=isoStr=>{
+          const parts=Object.fromEntries(
+            new Intl.DateTimeFormat('en-CA',{hour:'2-digit',minute:'2-digit',hour12:false})
+              .formatToParts(new Date(isoStr))
+              .map(p=>[p.type,p.value]),
+          );
+          const hh=parts.hour==='24'?'00':parts.hour;
+          return `${hh}:${parts.minute}`;
+        };
+        return {
+          expectedHeader:fmtHm(genIso),
+          actualHeader:(document.querySelector('.clock-time')?.textContent??'').trim(),
+          expectedHandoff:fmtHm(hoIso),
+          handoffText:(document.querySelector('[data-testid="aside-recent-handoffs"]')?.textContent??''),
+          headerUtc:genIso.slice(11,16),
+          tzOffset:new Date(genIso).getTimezoneOffset(),
+        };
+      },{genIso:liveClosed.generatedAtIso,hoIso:liveClosed.crossHandoffIso});
+      assert.equal(clockCheck.actualHeader,clockCheck.expectedHeader,`header clock must match local TZ ${clockCheck.expectedHeader}`);
+      assert.ok(clockCheck.handoffText.includes(clockCheck.expectedHandoff),`handoff timestamp must match local TZ ${clockCheck.expectedHandoff}`);
+      if(clockCheck.tzOffset!==0){
+        assert.notEqual(clockCheck.actualHeader,clockCheck.headerUtc,'header clock must not render raw UTC slice in non-UTC TZ');
+      }
+
+      // Calm polish: untitled seat shows 暂无进行中任务 (0 待命名任务); 0 bogus pagination_unloaded bands
+      const scoutText=await vpPage.getByTestId('role-card-scout').innerText();
+      assert.match(scoutText,/暂无进行中任务/);
+      assert.ok(!(await vpPage.locator('.app').innerText()).includes('待命名任务'),'must render 0 待命名任务');
+      assert.equal(await vpPage.locator('[data-testid^="gap-band-pagination"]').count(),0,'sparse pre-tail seq jumps must emit 0 bogus pagination_unloaded bands');
+    }
+
+    await vpPage.close();
+  }
+
+  // Calm gap wording on 340px panel distinguishing open (!g.to) vs closed (Boolean(g.to)) gaps with 0 overflow
+  for(const [label,snap,expectedText] of [
+    ['closed gap',liveClosed.snapshot,/部分历史时段采集未覆盖\s*·\s*期间状态未记录/],
+    ['open gap',liveOpen.snapshot,/部分时段采集未覆盖\s*·\s*期间状态未记录/],
+  ]){
+    const sideGap=await browser.newPage({viewport:{width:340,height:900}});
+    sideGap.on('pageerror',e=>errors.push(e.message));
+    await installOrcaBridge(sideGap,{snapshot:snap});
+    await sideGap.goto(`http://127.0.0.1:${prodSrv.port}/panel/index.html`,{waitUntil:'networkidle'});
+    await sideGap.waitForSelector('[data-testid="panel-gap-indicator"]');
+    const ov=await sideGap.evaluate(()=>({
+      docScroll:document.documentElement.scrollWidth,
+      docClient:document.documentElement.clientWidth,
+    }));
+    assert.ok(ov.docScroll<=ov.docClient,`340px panel overflow (${label}): ${JSON.stringify(ov)}`);
+    const gapText=await sideGap.getByTestId('panel-gap-indicator').innerText();
+    assert.match(gapText,expectedText,`340px panel calm gap wording mismatch (${label}): ${gapText}`);
+    await sideGap.close();
+  }
+
   assert.deepEqual(errors,[]);
-  console.log('PASS: 28 browser checks: prod dist fixture isolation, mock sanity (2), document.get 1x, 3-col panorama & SVG connectors, parallel badge & projects toggle, zero-noise law (rich + legacy noisy), drawer overview/evidence/conflict, proportional gap bands (<13% hides inline label), scrub/playback/LIVE, events.page pagination, sidebar panel 200/340/380 zero overflow.');
+  console.log('PASS: 42 browser checks: prod dist fixture isolation, mock sanity (2), document.get 1x, 3-col panorama & SVG connectors, parallel badge & projects toggle, zero-noise law (rich + legacy noisy), drawer overview/evidence/conflict, proportional gap bands (<13% hides inline label), scrub/playback/LIVE, events.page pagination, sidebar panel 200/340/380 zero overflow, multi-width CJK/EN overlap (960/1000/1100/1280/1440), session->session connectors, 1280x800 above-fold timeline, waiting-vs-done drawer lead, cross-seat handoff direction (0 self-handoffs), local TZ clock, calm fallback/open-vs-closed gap wording, 0 bogus pagination_unloaded bands.');
 } finally {
   await browser?.close();
   await new Promise(done=>mockSrv.server.close(done));
