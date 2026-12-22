@@ -298,6 +298,106 @@ function buildLiveBugfixSnapshot({openGap=false}={}){
   };
 }
 
+function buildOptionALiveSnapshot({withBuckets=true}={}){
+  const t0=Date.parse('2026-12-22T06:00:00.000Z');
+  const min=60_000;
+  const iso=offsetMin=>new Date(t0+offsetMin*min).toISOString();
+
+  const events=[
+    {
+      seq:1,event_id:'oa-need-1',source:'bot_items',source_instance:'src-oa',source_key:'oa-need-1',type:'needs_you',
+      source_time:iso(2),observed_at:iso(2),
+      entity_json:{project_id:'proj-oa',bot_id:'bot-asst',session_id:'s-oa-asst',item_id:'item-oa-1'},
+      payload_redacted:{state:'waiting_human',item_status:'needs_you'},
+      evidence_type:'observed_event',confidence:'exact',source_version:'v2-oa',
+      event_kind:'decision',event_label:'等待你的决定',task_title:'确认高活力视图验收范围',summary:'需要你确认三桶配色与动效规则',project_name:'协作观察台',
+    },
+    {
+      seq:2,event_id:'oa-disp-coord',source:'orchestration',source_instance:'src-oa',source_key:'oa-disp-coord',type:'dispatch',
+      source_time:iso(5),observed_at:iso(5),
+      entity_json:{project_id:'proj-oa',bot_id:'bot-coord',session_id:'s-oa-coord',task_id:'task-oa-c1'},
+      payload_redacted:{state:'working'},
+      evidence_type:'observed_event',confidence:'exact',source_version:'v2-oa',
+      event_kind:'assignment',event_label:'分派任务',task_title:'协调 Option A 回归门禁',summary:'正在跟踪并行测试与盲审进度',project_name:'协作观察台',
+    },
+    {
+      seq:3,event_id:'oa-disp-wa',source:'orchestration',source_instance:'src-oa',source_key:'oa-disp-wa',type:'dispatch',
+      source_time:iso(8),observed_at:iso(8),
+      entity_json:{project_id:'proj-oa',bot_id:'bot-wa',session_id:'s-oa-wa',task_id:'task-oa-w1'},
+      payload_redacted:{state:'working'},
+      evidence_type:'observed_event',confidence:'exact',source_version:'v2-oa',
+      event_kind:'assignment',event_label:'分派任务',task_title:'补齐三桶活力单测与烟测',summary:'2 个活跃会话并行推进中',project_name:'协作观察台',
+    },
+    {
+      seq:4,event_id:'oa-block-wb',source:'bot_items',source_instance:'src-oa',source_key:'oa-block-wb',type:'item_event',
+      source_time:iso(11),observed_at:iso(11),
+      entity_json:{project_id:'proj-oa',bot_id:'bot-wb',session_id:'s-oa-wb',item_id:'item-oa-b1'},
+      payload_redacted:{table:'items',state:'blocked',item_status:'blocked'},
+      evidence_type:'observed_event',confidence:'exact',source_version:'v2-oa',
+      event_kind:'blocked',event_label:'任务受阻',task_title:'等待远端构建权限放行',summary:'受阻项应归入等你拍板桶',project_name:'接口网关',
+    },
+    {
+      seq:5,event_id:'oa-ext-qa',source:'bot_items',source_instance:'src-oa',source_key:'oa-ext-qa',type:'item_event',
+      source_time:iso(14),observed_at:iso(14),
+      entity_json:{project_id:'proj-oa',bot_id:'bot-qa',session_id:'s-oa-qa',item_id:'item-oa-q1'},
+      payload_redacted:{table:'items',status:'waiting',item_status:'waiting'},
+      evidence_type:'observed_event',confidence:'exact',source_version:'v2-oa',
+      event_kind:'decision',event_label:'等待外部条件',task_title:'等待上游测试集群恢复',summary:'有外部等待项：等待上游测试集群恢复',project_name:'协作观察台',
+    },
+    {
+      seq:6,event_id:'oa-idle-sc',source:'orchestration',source_instance:'src-oa',source_key:'oa-idle-sc',type:'done',
+      source_time:iso(18),observed_at:iso(18),
+      entity_json:{project_id:'proj-oa',bot_id:'bot-scout',session_id:'s-oa-sc',task_id:'task-oa-s1'},
+      payload_redacted:{state:'done'},
+      evidence_type:'observed_event',confidence:'exact',source_version:'v2-oa',
+      event_kind:'completed',event_label:'任务完成',task_title:'完成调研底稿归档',summary:'刚完成：完成调研底稿归档',project_name:'协作观察台',
+    },
+  ];
+
+  const links=[
+    {link_id:'oa-b-asst',from_type:'bot',from_id:'bot-asst',to_type:'seat',to_id:'assistant',relation:'binding',evidence_ref:'oa-need-1',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'oa-b-coord',from_type:'bot',from_id:'bot-coord',to_type:'seat',to_id:'coordinator',relation:'binding',evidence_ref:'oa-disp-coord',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'oa-b-wa',from_type:'bot',from_id:'bot-wa',to_type:'seat',to_id:'worker-a',relation:'binding',evidence_ref:'oa-disp-wa',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'oa-b-wb',from_type:'bot',from_id:'bot-wb',to_type:'seat',to_id:'worker-b',relation:'binding',evidence_ref:'oa-block-wb',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'oa-b-qa',from_type:'bot',from_id:'bot-qa',to_type:'seat',to_id:'qa',relation:'binding',evidence_ref:'oa-ext-qa',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'oa-b-sc',from_type:'bot',from_id:'bot-scout',to_type:'seat',to_id:'scout',relation:'binding',evidence_ref:'oa-idle-sc',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    // Active connector (working -> working)
+    {link_id:'oa-c-coord-wa',from_type:'seat',from_id:'coordinator',to_type:'seat',to_id:'worker-a',relation:'dependency',evidence_ref:'oa-disp-wa',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    // Calm connectors (attention -> idle, idle -> idle)
+    {link_id:'oa-c-wb-qa',from_type:'seat',from_id:'worker-b',to_type:'seat',to_id:'qa',relation:'message',evidence_ref:'oa-ext-qa',confidence:'exact',valid_from:iso(-60),valid_to:null},
+    {link_id:'oa-c-qa-sc',from_type:'seat',from_id:'qa',to_type:'seat',to_id:'scout',relation:'dependency',evidence_ref:'oa-idle-sc',confidence:'exact',valid_from:iso(-60),valid_to:null},
+  ];
+
+  const seats=[
+    {id:'assistant',role:'主秘书',state:'waiting_human',needs_you:1,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'确认高活力视图验收范围',summary:'需要你确认三桶配色与动效规则',live_active_sessions:0,state_started_at:iso(2),live_status_source:'live_agents'},
+    {id:'coordinator',role:'协调者',state:'working',needs_you:0,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'协调 Option A 回归门禁',summary:'正在跟踪并行测试与盲审进度',live_active_sessions:1,state_started_at:iso(15),live_status_source:'live_agents'},
+    {id:'worker-a',role:'Worker A',state:'working',needs_you:0,sessions:2,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'补齐三桶活力单测与烟测',summary:'2 个活跃会话并行推进中',live_active_sessions:2,state_started_at:iso(12),live_status_source:'live_agents'},
+    {id:'worker-b',role:'Worker B',state:'blocked',needs_you:0,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'接口网关',task_title:'等待远端构建权限放行',summary:'受阻项应归入等你拍板桶',live_active_sessions:0,state_started_at:iso(11),live_status_source:'live_agents'},
+    {id:'qa',role:'只读盲审 QA',state:'idle',needs_you:0,sessions:0,qa_round:1,qa_applicable:true,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'等待上游测试集群恢复',summary:'有外部等待项：等待上游测试集群恢复',live_active_sessions:0,state_started_at:iso(14),live_status_source:'live_agents'},
+    {id:'scout',role:'侦察与限额替补',state:'idle',needs_you:0,sessions:0,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'完成调研底稿归档',summary:'刚完成：完成调研底稿归档',live_active_sessions:0,state_started_at:iso(18),live_status_source:'live_agents'},
+  ];
+
+  const snapshot={
+    version:8,
+    generated_at:iso(20),
+    mode:'live',
+    seats,
+    nodes:[],
+    edges:[],
+    events,
+    sources:[{id:'src-oa',last_success_at:iso(20),poll_ms:2000,state:'ok',message:'正常',stale:false}],
+    links,
+    unlinked:[],
+    open_gaps:[],
+    next_cursor:'cur-oa-1',
+    has_more:false,
+    reset_required:false,
+    ...(withBuckets?{activity_buckets:[0,1,3,2,0,4,2,1,0,2,5,3,1,4,2,6]}:{}),
+  };
+
+  return {snapshot,t0,min};
+}
+
 async function installOrcaBridge(page, {snapshot, page2Event=null}){
   await page.addInitScript(({snap, p2})=>{
     const state={docGetCalls:0,pageCalls:[]};
@@ -766,8 +866,151 @@ try {
     await sideGap.close();
   }
 
+  // --- 7. Option A live vitality, strict 3-bucket pills, animations, reduced-motion, sparkline, and drawer honest note ---
+  const oaWithBuckets=buildOptionALiveSnapshot({withBuckets:true});
+  const oaNoBuckets=buildOptionALiveSnapshot({withBuckets:false});
+  const allowedBuckets=new Set(['工作中','等你拍板','空闲']);
+
+  // 7a. Normal motion: 3-bucket pills (1 .status per card), live animations active vs idle/calm 0, sparkline populated & hidden on replay, honest note
+  const oaCtx=await browser.newContext({viewport:{width:1440,height:900},reducedMotion:'no-preference'});
+  const oaPage=await oaCtx.newPage();
+  oaPage.on('pageerror',e=>errors.push(e.message));
+  await installOrcaBridge(oaPage,{snapshot:oaWithBuckets.snapshot});
+  await oaPage.goto(`http://127.0.0.1:${prodSrv.port}/editor/index.html`,{waitUntil:'networkidle'});
+  await oaPage.waitForSelector('[data-testid="panorama-canvas"]');
+  await oaPage.waitForFunction(()=>document.querySelectorAll('[data-testid="panorama-connectors"] path.hit').length>=3);
+
+  const editorPills=await oaPage.evaluate(()=>{
+    const cards=[...document.querySelectorAll('[data-testid^="role-card-"]')];
+    return cards.map(card=>({
+      id:card.getAttribute('data-testid'),
+      bucket:card.getAttribute('data-bucket'),
+      statuses:[...card.querySelectorAll('.status')].map(s=>s.textContent?.trim()??''),
+    }));
+  });
+  assert.equal(editorPills.length,6,'Option A editor must render 6 role cards');
+  for(const c of editorPills){
+    assert.equal(c.statuses.length,1,`${c.id} must have strictly 1 .status pill, got ${c.statuses.length}`);
+    assert.ok(allowedBuckets.has(c.statuses[0]),`${c.id} rendered unexpected primary pill: ${c.statuses[0]}`);
+  }
+  const pillById=new Map(editorPills.map(p=>[p.id,p.statuses[0]]));
+  assert.equal(pillById.get('role-card-assistant'),'等你拍板');
+  assert.equal(pillById.get('role-card-coordinator'),'工作中');
+  assert.equal(pillById.get('role-card-worker-a'),'工作中');
+  assert.equal(pillById.get('role-card-worker-b'),'等你拍板');
+  assert.equal(pillById.get('role-card-qa'),'空闲');
+  assert.equal(pillById.get('role-card-scout'),'空闲');
+
+  // Verify animations active on working cards & active connectors, 0 on idle cards & calm connectors
+  const animReport=await oaPage.evaluate(()=>{
+    const animNames=el=>el.getAnimations({subtree:true}).map(a=>a.animationName).filter(Boolean);
+    const workingCard=document.querySelector('[data-testid="role-card-worker-a"]');
+    const idleCard=document.querySelector('[data-testid="role-card-scout"]');
+    const activeGroups=[...document.querySelectorAll('[data-testid="panorama-connectors"] g[data-live-active="true"]')];
+    const calmGroups=[...document.querySelectorAll('[data-testid="panorama-connectors"] g[data-live-active="false"]')];
+    return {
+      workingCardAnims:workingCard?animNames(workingCard):[],
+      idleCardAnims:idleCard?animNames(idleCard):[],
+      activeConnectorCount:activeGroups.length,
+      activeConnectorAnims:activeGroups.flatMap(g=>animNames(g)),
+      calmConnectorCount:calmGroups.length,
+      calmConnectorAnims:calmGroups.flatMap(g=>animNames(g)),
+    };
+  });
+  assert.ok(animReport.workingCardAnims.length>0,'working card must have active CSS animations');
+  assert.ok(animReport.workingCardAnims.includes('bv-card-breathe'),`expected bv-card-breathe on working card, got ${JSON.stringify(animReport.workingCardAnims)}`);
+  assert.ok(animReport.workingCardAnims.includes('bv-shimmer-slide'),`expected bv-shimmer-slide on working card, got ${JSON.stringify(animReport.workingCardAnims)}`);
+  assert.ok(animReport.workingCardAnims.includes('bv-dot-ping'),`expected bv-dot-ping on working card, got ${JSON.stringify(animReport.workingCardAnims)}`);
+  assert.equal(animReport.idleCardAnims.length,0,`idle card must have 0 animations, got ${JSON.stringify(animReport.idleCardAnims)}`);
+  assert.ok(animReport.activeConnectorCount>=1,'expected >=1 live-active connector');
+  assert.ok(animReport.activeConnectorAnims.length>0,'live-active connector must have active animations');
+  assert.ok(animReport.activeConnectorAnims.includes('bv-connector-flow'),`expected bv-connector-flow, got ${JSON.stringify(animReport.activeConnectorAnims)}`);
+  assert.ok(animReport.calmConnectorCount>=1,'expected >=1 calm idle connector');
+  assert.equal(animReport.calmConnectorAnims.length,0,`calm connector must have 0 animations, got ${JSON.stringify(animReport.calmConnectorAnims)}`);
+
+  // Verify populated activity_buckets KPI sparkline (16 bars)
+  await oaPage.waitForSelector('[data-testid="metric-activity-sparkline"]');
+  assert.equal(await oaPage.locator('[data-testid="metric-activity-sparkline"] .kpi-spark-bar').count(),16,'populated activity_buckets must render 16 sparkline bars');
+
+  // Verify Detail Drawer exact honest note
+  await oaPage.getByTestId('role-open-worker-a').click();
+  await oaPage.waitForSelector('[data-testid="detail-drawer"][open]');
+  const honestNote=(await oaPage.getByTestId('drawer-honest-note').innerText()).trim();
+  assert.equal(honestNote,'当前 Orca 插件接口暂不支持直接跳转会话',`unexpected drawer honest note: ${honestNote}`);
+  await oaPage.getByTestId('drawer-close').click();
+  await oaPage.waitForSelector('[data-testid="detail-drawer"]:not([open])',{state:'attached'});
+
+  // Verify replay hides activity_buckets sparkline (0 bars)
+  await oaPage.getByTestId('timeline-slider').fill(String(oaWithBuckets.t0+5*oaWithBuckets.min));
+  await oaPage.waitForFunction(()=>document.querySelector('[data-testid="cockpit-live-indicator"]')?.textContent?.includes('历史回放'));
+  assert.equal(await oaPage.locator('[data-testid="metric-activity-sparkline"] .kpi-spark-bar').count(),0,'replay must render 0 sparkline bars');
+  await oaCtx.close();
+
+  // 7b. Absent activity_buckets renders 0 sparkline bars
+  const oaNoBktPage=await browser.newPage({viewport:{width:1440,height:900}});
+  oaNoBktPage.on('pageerror',e=>errors.push(e.message));
+  await installOrcaBridge(oaNoBktPage,{snapshot:oaNoBuckets.snapshot});
+  await oaNoBktPage.goto(`http://127.0.0.1:${prodSrv.port}/editor/index.html`,{waitUntil:'networkidle'});
+  await oaNoBktPage.waitForSelector('[data-testid="panorama-canvas"]');
+  assert.equal(await oaNoBktPage.locator('[data-testid="metric-activity-sparkline"] .kpi-spark-bar').count(),0,'absent activity_buckets must render 0 sparkline bars');
+  await oaNoBktPage.close();
+
+  // 7c. prefers-reduced-motion: reduce -> 0 animations document-wide while keeping crisp 3-bucket border contrast
+  const rmCtx=await browser.newContext({viewport:{width:1440,height:900},reducedMotion:'reduce'});
+  const rmPage=await rmCtx.newPage();
+  rmPage.on('pageerror',e=>errors.push(e.message));
+  await installOrcaBridge(rmPage,{snapshot:oaWithBuckets.snapshot});
+  await rmPage.goto(`http://127.0.0.1:${prodSrv.port}/editor/index.html`,{waitUntil:'networkidle'});
+  await rmPage.waitForSelector('[data-testid="panorama-canvas"]');
+  await rmPage.waitForFunction(()=>document.querySelectorAll('[data-testid="panorama-connectors"] path.hit').length>=3);
+  const rmCheck=await rmPage.evaluate(()=>{
+    const getBorder=sel=>{
+      const el=document.querySelector(sel);
+      if(!el)return null;
+      const cs=getComputedStyle(el);
+      return {color:cs.borderTopColor,width:cs.borderTopWidth};
+    };
+    return {
+      totalAnims:document.getAnimations().length,
+      workingBorder:getBorder('[data-testid="role-card-worker-a"]'),
+      attentionBorder:getBorder('[data-testid="role-card-assistant"]'),
+      idleBorder:getBorder('[data-testid="role-card-scout"]'),
+    };
+  });
+  assert.equal(rmCheck.totalAnims,0,`prefers-reduced-motion: reduce must disable all animations, got ${rmCheck.totalAnims}`);
+  assert.ok(rmCheck.workingBorder&&rmCheck.attentionBorder&&rmCheck.idleBorder,'all 3 bucket cards must exist in reduced-motion check');
+  const borderColors=new Set([rmCheck.workingBorder.color,rmCheck.attentionBorder.color,rmCheck.idleBorder.color]);
+  assert.equal(borderColors.size,3,`reduced-motion 3-bucket borders must stay visually distinct: ${JSON.stringify(rmCheck)}`);
+  assert.ok(parseFloat(rmCheck.workingBorder.width)>=1&&parseFloat(rmCheck.attentionBorder.width)>=1&&parseFloat(rmCheck.idleBorder.width)>=1,'reduced-motion cards must retain visible borders');
+  await rmCtx.close();
+
+  // 7d. 340px panel strict 3-bucket primary pills & 1 .status pill per card
+  const oaSide=await browser.newPage({viewport:{width:340,height:900}});
+  oaSide.on('pageerror',e=>errors.push(e.message));
+  await installOrcaBridge(oaSide,{snapshot:oaWithBuckets.snapshot});
+  await oaSide.goto(`http://127.0.0.1:${prodSrv.port}/panel/index.html`,{waitUntil:'networkidle'});
+  await oaSide.waitForSelector('[data-testid="summary-panel"]');
+  const panelPills=await oaSide.evaluate(()=>{
+    const cards=[...document.querySelectorAll('[data-testid^="panel-seat-"]')];
+    return cards.map(card=>({
+      id:card.getAttribute('data-testid'),
+      statuses:[...card.querySelectorAll('.status')].map(s=>s.textContent?.trim()??''),
+    }));
+  });
+  assert.equal(panelPills.length,6,'Option A 340px panel must render 6 seat rows');
+  for(const p of panelPills){
+    assert.equal(p.statuses.length,1,`${p.id} on 340px panel must have strictly 1 .status pill`);
+    assert.ok(allowedBuckets.has(p.statuses[0]),`${p.id} on 340px panel rendered unexpected pill: ${p.statuses[0]}`);
+  }
+  const panelOverflow=await oaSide.evaluate(()=>({
+    docScroll:document.documentElement.scrollWidth,
+    docClient:document.documentElement.clientWidth,
+  }));
+  assert.ok(panelOverflow.docScroll<=panelOverflow.docClient,`Option A 340px panel overflow: ${JSON.stringify(panelOverflow)}`);
+  await oaSide.close();
+
   assert.deepEqual(errors,[]);
-  console.log('PASS: 42 browser checks: prod dist fixture isolation, mock sanity (2), document.get 1x, 3-col panorama & SVG connectors, parallel badge & projects toggle, zero-noise law (rich + legacy noisy), drawer overview/evidence/conflict, proportional gap bands (<13% hides inline label), scrub/playback/LIVE, events.page pagination, sidebar panel 200/340/380 zero overflow, multi-width CJK/EN overlap (960/1000/1100/1280/1440), session->session connectors, 1280x800 above-fold timeline, waiting-vs-done drawer lead, cross-seat handoff direction (0 self-handoffs), local TZ clock, calm fallback/open-vs-closed gap wording, 0 bogus pagination_unloaded bands.');
+  console.log('PASS: 58 browser checks: prod dist fixture isolation, mock sanity (2), document.get 1x, 3-col panorama & SVG connectors, parallel badge & projects toggle, zero-noise law (rich + legacy noisy), drawer overview/evidence/conflict, proportional gap bands (<13% hides inline label), scrub/playback/LIVE, events.page pagination, sidebar panel 200/340/380 zero overflow, multi-width CJK/EN overlap (960/1000/1100/1280/1440), session->session connectors, 1280x800 above-fold timeline, waiting-vs-done drawer lead, cross-seat handoff direction (0 self-handoffs), local TZ clock, calm fallback/open-vs-closed gap wording, 0 bogus pagination_unloaded bands, Option A strict 3-bucket pills (editor + 340px panel, 1 .status per card), live animations vs idle/calm 0, prefers-reduced-motion 0 anims with 3-bucket border contrast, activity_buckets sparkline (populated vs absent vs replay), and drawer honest note.');
 } finally {
   await browser?.close();
   await new Promise(done=>mockSrv.server.close(done));
