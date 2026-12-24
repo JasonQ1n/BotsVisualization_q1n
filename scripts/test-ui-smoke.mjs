@@ -1009,8 +1009,190 @@ try {
   assert.ok(panelOverflow.docScroll<=panelOverflow.docClient,`Option A 340px panel overflow: ${JSON.stringify(panelOverflow)}`);
   await oaSide.close();
 
+  // --- 8. PR #28/#29 regressions: orphaned needs_you suppression + refresh UX & non-backfill replacement ---
+  const orphanT0=Date.parse('2026-12-23T11:00:00.000Z');
+  const orphanIso=m=>new Date(orphanT0+m*60_000).toISOString();
+  const orphanTitle='历史已关闭决定不得泄漏到空闲卡片';
+  const orphanSnap={
+    version:20,
+    generated_at:orphanIso(10),
+    mode:'live',
+    seats:[
+      {id:'assistant',role:'主秘书',state:'idle',needs_you:0,sessions:0,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+      {id:'coordinator',role:'协调者',state:'idle',needs_you:0,sessions:0,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+      {id:'worker-a',role:'Worker A',state:'working',needs_you:0,sessions:1,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null,project_name:'协作观察台',task_title:'执行刷新回归烟测',summary:'正在推进回归验收'},
+      {id:'worker-b',role:'Worker B',state:'idle',needs_you:0,sessions:0,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+      {id:'qa',role:'只读盲审 QA',state:'idle',needs_you:0,sessions:0,qa_round:null,qa_applicable:true,usage_tokens:null,quota_fraction:null},
+      {id:'scout',role:'侦察与限额替补',state:'idle',needs_you:0,sessions:0,qa_round:null,qa_applicable:false,usage_tokens:null,quota_fraction:null},
+    ],
+    nodes:[],
+    edges:[],
+    events:[
+      {
+        seq:10,event_id:'orphan-ev-scout',source:'bot_items',source_instance:'src-reg',source_key:'orphan-ev-scout',type:'needs_you',
+        source_time:orphanIso(1),observed_at:orphanIso(1),
+        entity_json:{project_id:'proj-reg',bot_id:'bot-scout',session_id:'s-reg-sc',item_id:'item-orphan-reg'},
+        payload_redacted:{table:'item_events',status:'needs_you',item_status:'needs_you',state:'waiting_human'},
+        evidence_type:'observed_event',confidence:'exact',source_version:'v2-reg',
+        event_kind:'decision',event_label:'等待你的决定',task_title:orphanTitle,summary:'此旧事件已被后续状态覆盖',project_name:'协作观察台',
+      },
+      {
+        seq:11,event_id:'stale-non-backfill-ev',source:'orchestration',source_instance:'src-reg',source_key:'stale-non-backfill-ev',type:'handoff',
+        source_time:orphanIso(5),observed_at:orphanIso(5),
+        entity_json:{project_id:'proj-reg',bot_id:'bot-wa',session_id:'s-reg-wa',task_id:'task-reg-stale'},
+        payload_redacted:{state:'working'},
+        evidence_type:'observed_event',confidence:'exact',source_version:'v2-reg',
+        event_kind:'handoff',event_label:'旧交接记录',task_title:'刷新前旧打包窗口事件',summary:'非回填刷新后应被替换',project_name:'协作观察台',
+      },
+    ],
+    sources:[{id:'src-reg',last_success_at:orphanIso(10),poll_ms:2000,state:'ok',message:'正常',stale:false}],
+    links:[
+      {link_id:'reg-b-sc',from_type:'bot',from_id:'bot-scout',to_type:'seat',to_id:'scout',relation:'binding',evidence_ref:'orphan-ev-scout',confidence:'exact',valid_from:orphanIso(-10),valid_to:null},
+      {link_id:'reg-b-wa',from_type:'bot',from_id:'bot-wa',to_type:'seat',to_id:'worker-a',relation:'binding',evidence_ref:'stale-non-backfill-ev',confidence:'exact',valid_from:orphanIso(-10),valid_to:null},
+    ],
+    unlinked:[],
+    open_gaps:[],
+    next_cursor:'cur-reg-1',
+    has_more:false,
+    reset_required:false,
+  };
+  const refreshedSnap={
+    ...orphanSnap,
+    version:21,
+    generated_at:orphanIso(15),
+    events:[
+      {
+        seq:12,event_id:'refreshed-live-ev',source:'orchestration',source_instance:'src-reg',source_key:'refreshed-live-ev',type:'done',
+        source_time:orphanIso(15),observed_at:orphanIso(15),
+        entity_json:{project_id:'proj-reg',bot_id:'bot-wa',session_id:'s-reg-wa',task_id:'task-reg-fresh'},
+        payload_redacted:{state:'done'},
+        evidence_type:'observed_event',confidence:'exact',source_version:'v2-reg',
+        event_kind:'completed',event_label:'任务完成',task_title:'刷新后新实时窗口事件',summary:'已干净替换旧窗口事件',project_name:'协作观察台',
+      },
+    ],
+    links:[
+      {link_id:'reg-b-wa-2',from_type:'bot',from_id:'bot-wa',to_type:'seat',to_id:'worker-a',relation:'binding',evidence_ref:'refreshed-live-ev',confidence:'exact',valid_from:orphanIso(-10),valid_to:null},
+    ],
+    next_cursor:'cur-reg-2',
+  };
+
+  const installDeferredRefreshBridge=async(targetPage, initialSnap, nextSnap)=>{
+    await targetPage.addInitScript(({initS, nextS})=>{
+      let reqCount=0;
+      let resolveNext=null;
+      window.__refreshSmoke={
+        resolve:()=>{if(resolveNext){const fn=resolveNext;resolveNext=null;fn(nextS);}},
+        getReqCount:()=>reqCount,
+        hasPending:()=>Boolean(resolveNext),
+      };
+      window.orca={
+        document:{get:async()=>({ok:true}),onDidChange:()=>({dispose:()=>{}})},
+        plugin:{
+          request:async(name)=>{
+            if(name==='snapshot.get'){
+              reqCount+=1;
+              if(reqCount===1)return initS;
+              return await new Promise(resolve=>{resolveNext=resolve;});
+            }
+            if(name==='ui.heartbeat')return {ok:true};
+            if(name==='cockpit.open')return {opened:false,reason:'预览桥接模式'};
+            throw new Error('Unexpected IPC: '+name);
+          },
+          on:()=>({dispose:()=>{}}),
+        },
+      };
+    },{initS:initialSnap,nextS:nextSnap});
+  };
+
+  // 8a. Editor: orphaned needs_you suppressed (空闲, 0 attention items, no leaked title) + refresh in-flight & replacement
+  const regEditor=await browser.newPage({viewport:{width:1440,height:900}});
+  regEditor.on('pageerror',e=>errors.push(e.message));
+  await installDeferredRefreshBridge(regEditor,orphanSnap,refreshedSnap);
+  await regEditor.goto(`http://127.0.0.1:${prodSrv.port}/editor/index.html`,{waitUntil:'networkidle'});
+  await regEditor.waitForSelector('[data-testid="role-card-scout"]');
+
+  const scoutCardText=await regEditor.getByTestId('role-card-scout').innerText();
+  assert.match(scoutCardText,/空闲/);
+  assert.ok(!scoutCardText.includes(orphanTitle),'editor scout card must not leak orphaned needs_you title');
+  const regNeedsMetric=await regEditor.getByTestId('metric-needs-you').innerText();
+  assert.match(regNeedsMetric,/^[^\d]*0\s*项/,`editor must show 0 needs_you items, got: ${regNeedsMetric}`);
+  const regAsideNeeds=await regEditor.getByTestId('aside-needs-you').innerText();
+  assert.ok(!regAsideNeeds.includes(orphanTitle),'editor aside-needs-you must not leak orphaned title');
+  assert.equal(await regEditor.locator('[data-testid="milestone-stale-non-backfill-ev"]').count(),1,'precondition: stale event initially rendered');
+
+  const edRefreshBtn=regEditor.getByTestId('cockpit-refresh');
+  await edRefreshBtn.click();
+  await regEditor.waitForFunction(()=>window.__refreshSmoke.hasPending()===true);
+  assert.equal(await edRefreshBtn.isDisabled(),true,'editor refresh button must be disabled while in flight');
+  assert.equal(await edRefreshBtn.getAttribute('aria-busy'),'true','editor refresh button must set aria-busy=true while in flight');
+  assert.match(await edRefreshBtn.innerText(),/刷新中…/);
+  assert.equal(await edRefreshBtn.locator('.refresh-spinner').count(),1,'editor refresh button must render spinner while in flight');
+
+  await regEditor.evaluate(()=>window.__refreshSmoke.resolve());
+  await regEditor.waitForSelector('[data-testid="milestone-refreshed-live-ev"]');
+  assert.equal(await edRefreshBtn.isDisabled(),false,'editor refresh button must re-enable after completion');
+  assert.equal(await edRefreshBtn.getAttribute('aria-busy'),null,'editor refresh button must clear aria-busy after completion');
+  assert.equal((await edRefreshBtn.innerText()).trim(),'刷新');
+  const edUpdatedText=(await regEditor.getByTestId('cockpit-last-updated').innerText()).trim();
+  assert.match(edUpdatedText,/^已更新\s+\d{2}:\d{2}:\d{2}$/,`unexpected cockpit-last-updated text: ${edUpdatedText}`);
+  assert.equal(await regEditor.locator('[data-testid="milestone-stale-non-backfill-ev"]').count(),0,'non-backfill refresh must replace stale event cleanly');
+  assert.equal(await regEditor.locator('[data-testid="milestone-orphan-ev-scout"]').count(),0,'orphaned event must be removed after non-backfill refresh');
+  await regEditor.close();
+
+  // 8b. 340px panel: orphaned needs_you suppressed (空闲, 0 attention items, no leaked title, 0px overflow)
+  const regPanel340=await browser.newPage({viewport:{width:340,height:900}});
+  regPanel340.on('pageerror',e=>errors.push(e.message));
+  await installOrcaBridge(regPanel340,{snapshot:orphanSnap});
+  await regPanel340.goto(`http://127.0.0.1:${prodSrv.port}/panel/index.html`,{waitUntil:'networkidle'});
+  await regPanel340.waitForSelector('[data-testid="panel-seat-scout"]');
+  const p340ScoutText=await regPanel340.getByTestId('panel-seat-scout').innerText();
+  assert.match(p340ScoutText,/空闲/);
+  assert.ok(!p340ScoutText.includes(orphanTitle),'340px panel scout row must not leak orphaned needs_you title');
+  const p340NeedsText=await regPanel340.getByTestId('panel-needs-you').innerText();
+  assert.match(p340NeedsText,/当前无待确认事项/);
+  assert.ok(!p340NeedsText.includes(orphanTitle),'340px panel needs-you section must not leak orphaned title');
+  const p340Ov=await regPanel340.evaluate(()=>({
+    docScroll:document.documentElement.scrollWidth,
+    docClient:document.documentElement.clientWidth,
+  }));
+  assert.ok(p340Ov.docScroll<=p340Ov.docClient,`340px orphan panel overflow: ${JSON.stringify(p340Ov)}`);
+  await regPanel340.close();
+
+  // 8c. 200px panel: refresh button in-flight UX, local timestamp, and 0px horizontal overflow during & after refresh
+  const regPanel200=await browser.newPage({viewport:{width:200,height:900}});
+  regPanel200.on('pageerror',e=>errors.push(e.message));
+  await installDeferredRefreshBridge(regPanel200,orphanSnap,refreshedSnap);
+  await regPanel200.goto(`http://127.0.0.1:${prodSrv.port}/panel/index.html`,{waitUntil:'networkidle'});
+  await regPanel200.waitForSelector('[data-testid="panel-refresh"]');
+  const p200RefreshBtn=regPanel200.getByTestId('panel-refresh');
+  await p200RefreshBtn.click();
+  await regPanel200.waitForFunction(()=>window.__refreshSmoke.hasPending()===true);
+  assert.equal(await p200RefreshBtn.isDisabled(),true,'200px panel refresh button must be disabled while in flight');
+  assert.equal(await p200RefreshBtn.getAttribute('aria-busy'),'true','200px panel refresh button must set aria-busy=true while in flight');
+  assert.match(await p200RefreshBtn.innerText(),/刷新中…/);
+  const p200OvBusy=await regPanel200.evaluate(()=>({
+    docScroll:document.documentElement.scrollWidth,
+    docClient:document.documentElement.clientWidth,
+  }));
+  assert.ok(p200OvBusy.docScroll<=p200OvBusy.docClient,`200px panel overflow while refreshing: ${JSON.stringify(p200OvBusy)}`);
+
+  await regPanel200.evaluate(()=>window.__refreshSmoke.resolve());
+  await regPanel200.waitForFunction(()=>{
+    const btn=document.querySelector('[data-testid="panel-refresh"]');
+    return btn&&!btn.hasAttribute('disabled')&&!btn.hasAttribute('aria-busy');
+  });
+  assert.equal((await p200RefreshBtn.innerText()).trim(),'刷新');
+  const p200UpdatedText=(await regPanel200.getByTestId('panel-last-updated').innerText()).trim();
+  assert.match(p200UpdatedText,/^已更新\s+\d{2}:\d{2}$/,`unexpected panel-last-updated text: ${p200UpdatedText}`);
+  const p200OvAfter=await regPanel200.evaluate(()=>({
+    docScroll:document.documentElement.scrollWidth,
+    docClient:document.documentElement.clientWidth,
+  }));
+  assert.ok(p200OvAfter.docScroll<=p200OvAfter.docClient,`200px panel overflow after refresh: ${JSON.stringify(p200OvAfter)}`);
+  await regPanel200.close();
+
   assert.deepEqual(errors,[]);
-  console.log('PASS: 58 browser checks: prod dist fixture isolation, mock sanity (2), document.get 1x, 3-col panorama & SVG connectors, parallel badge & projects toggle, zero-noise law (rich + legacy noisy), drawer overview/evidence/conflict, proportional gap bands (<13% hides inline label), scrub/playback/LIVE, events.page pagination, sidebar panel 200/340/380 zero overflow, multi-width CJK/EN overlap (960/1000/1100/1280/1440), session->session connectors, 1280x800 above-fold timeline, waiting-vs-done drawer lead, cross-seat handoff direction (0 self-handoffs), local TZ clock, calm fallback/open-vs-closed gap wording, 0 bogus pagination_unloaded bands, Option A strict 3-bucket pills (editor + 340px panel, 1 .status per card), live animations vs idle/calm 0, prefers-reduced-motion 0 anims with 3-bucket border contrast, activity_buckets sparkline (populated vs absent vs replay), and drawer honest note.');
+  console.log('PASS: 66 browser checks: prod dist fixture isolation, mock sanity (2), document.get 1x, 3-col panorama & SVG connectors, parallel badge & projects toggle, zero-noise law (rich + legacy noisy), drawer overview/evidence/conflict, proportional gap bands (<13% hides inline label), scrub/playback/LIVE, events.page pagination, sidebar panel 200/340/380 zero overflow, multi-width CJK/EN overlap (960/1000/1100/1280/1440), session->session connectors, 1280x800 above-fold timeline, waiting-vs-done drawer lead, cross-seat handoff direction (0 self-handoffs), local TZ clock, calm fallback/open-vs-closed gap wording, 0 bogus pagination_unloaded bands, Option A strict 3-bucket pills (editor + 340px panel, 1 .status per card), live animations vs idle/calm 0, prefers-reduced-motion 0 anims with 3-bucket border contrast, activity_buckets sparkline (populated vs absent vs replay), drawer honest note, orphaned needs_you suppression (editor + 340px panel), refresh in-flight UX + timestamps + non-backfill replacement, and 200px panel refresh 0px overflow.');
 } finally {
   await browser?.close();
   await new Promise(done=>mockSrv.server.close(done));
